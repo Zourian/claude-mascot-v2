@@ -125,3 +125,57 @@ test('su letrero cabe entero, también junto a los más largos', RATO, async ($,
   expect((await cuenta(ui)).copias).toHaveLength(3)
   await ui.unmount()
 })
+
+test('con algo de fondo en marcha no se duerme aunque el turno haya acabado', RATO, async ($, on) => {
+  const reloj = motor(on)
+  await empieza($)
+  const { ui } = await monta($)
+  await $.session.state({ status: 'busy' })
+  await $.turn.start({ text: 'hola', turnId: 't1' } as any)
+  await $.turn.complete({ reason: 'answer', turnId: 't1', answer: 'ok' } as any)
+  expect(await poses(reloj, ui, 640)).not.toContain(DORMIDA)
+  // El sueño cuenta desde que no queda nada.
+  await $.session.state({ status: 'idle' })
+  expect(await poses(reloj, ui, 280)).not.toContain(DORMIDA)
+  expect(await poses(reloj, ui, 30)).toContain(DORMIDA)
+  await ui.unmount()
+})
+
+test('con un comando de fondo tampoco se duerme, aunque la sesión esté libre', RATO, async ($, on) => {
+  const reloj = motor(on)
+  on('classic.Stop', () => ({}) as any)
+  await empieza($)
+  const { ui } = await monta($)
+  const turno = async (tareas: object[]) => {
+    await $.session.state({ status: 'busy' })
+    await $.turn.start({ text: 'hola', turnId: 't1' } as any)
+    await $.classic.Stop({ stop_hook_active: false, background_tasks: tareas } as any)
+    await $.turn.complete({ reason: 'answer', turnId: 't1', answer: 'ok' } as any)
+    await $.session.state({ status: 'idle' })
+  }
+  await turno([{ id: 'b1', type: 'shell', status: 'running', description: 'espera' }])
+  expect(await poses(reloj, ui, 640)).not.toContain(DORMIDA)
+  // El comando acaba y el motor empieza otro turno, que ya no deja nada.
+  await turno([])
+  expect(await poses(reloj, ui, 280)).not.toContain(DORMIDA)
+  expect(await poses(reloj, ui, 30)).toContain(DORMIDA)
+  await ui.unmount()
+})
+
+test('si se recarga a mitad de un turno, sigue trabajando', RATO, async ($, on) => {
+  const reloj = motor(on)
+  await empieza($)
+  const { ui } = await monta($)
+  await $.session.state({ status: 'busy' })
+  await $.turn.start({ text: 'hola', turnId: 't1' } as any)
+  await empieza($)
+  await $.session.state({ status: 'busy' })
+  await reloj.advance(10_000)
+  expect(await poses(reloj, ui, 640)).toEqual(['Chica gato pensando'])
+  // Y si al recargarse ya no hay nada en marcha, queda libre.
+  await $.session.state({ status: 'idle' })
+  await empieza($)
+  await reloj.advance(10_000)
+  expect((await poses(reloj, ui, 60)).length > 1).toBe(true)
+  await ui.unmount()
+})

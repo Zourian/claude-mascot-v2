@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import {
-  acaba1, cuela, cuenta, empieza, empieza1, gatita, lanza, monta, motor, poses, RATO,
+  acaba1, cuela, cuenta, empieza, empieza1, gatita, lanza, monta, motor, poses, RATO, usa1,
 } from './ayuda'
 
 const turno = ($: any) => $.turn.start({ text: 'hola', turnId: 't1' })
@@ -183,5 +183,66 @@ test('/gatita camina, mientras trabaja, lo explica y no camina', RATO, async ($,
   await acaba($)
   expect(await pide($, 'camina')).toMatch(/sale de paseo/)
   expect(await alt()).toMatch(/caminando/)
+  await ui.unmount()
+})
+
+const FLUJO = { runId: 'wf_1', agentIndex: 1 }
+
+test('si se recarga con un workflow en marcha, sus copias siguen ahí', RATO, async ($, on) => {
+  // Como el motor: los agentes de un workflow no salen en la lista.
+  const reloj = motor(on)
+  const spawn = lanza($, on)
+  on('tool.call', () => ({ result: {} }) as any)
+  await empieza($)
+  const { ui } = await monta($)
+  await $.session.state({ status: 'busy' })
+  for (const id of ['a1', 'a2', 'a3']) {
+    await spawn(FLUJO, `Tarea ${id}`)
+    await empieza1($, id)
+  }
+  await reloj.advance(3_000)
+  await usa1($, 'a2', 'Bash')
+  await acaba1($, 'a1')
+  await reloj.advance(3_000)
+  const antes = (await cuenta(ui)).copias.map((c: any) => c.source)
+  expect(antes).toHaveLength(2)
+
+  await empieza($)
+  await $.session.state({ status: 'busy' })
+  // Las mismas, en su sitio y sin volver a dividirse.
+  expect((await cuenta(ui)).copias.map((c: any) => c.source)).toEqual(antes)
+  await reloj.advance(5_000)
+  expect((await cuenta(ui)).copias).toHaveLength(2)
+  // Y se siguen juntando cuando acaba cada una, también si acaba y llega otra.
+  await acaba1($, 'a2')
+  await reloj.advance(1_000)
+  expect((await cuenta(ui)).copias).toHaveLength(1)
+  await spawn(FLUJO, 'Tarea a4')
+  await empieza1($, 'a4')
+  await acaba1($, 'a3')
+  await reloj.advance(3_000)
+  expect((await cuenta(ui)).copias).toHaveLength(1)
+  await acaba1($, 'a4')
+  await reloj.advance(1_000)
+  expect((await cuenta(ui)).copias).toHaveLength(0)
+  await ui.unmount()
+})
+
+test('si al recargarse la sesión está libre, no vuelve ninguna copia', RATO, async ($, on) => {
+  const reloj = motor(on)
+  const spawn = lanza($, on)
+  await empieza($)
+  const { ui } = await monta($)
+  await spawn(FLUJO)
+  await empieza1($, 'a1')
+  await reloj.advance(3_000)
+  expect((await cuenta(ui)).copias).toHaveLength(1)
+  // Lo que quedó de otro arranque: nadie dice que esté ocupada, y al rato lo está por otra cosa.
+  await empieza($)
+  expect((await cuenta(ui)).copias).toHaveLength(0)
+  await reloj.advance(2_500)
+  await $.session.state({ status: 'busy' })
+  await reloj.advance(1_000)
+  expect((await cuenta(ui)).copias).toHaveLength(0)
   await ui.unmount()
 })

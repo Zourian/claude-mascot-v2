@@ -1,11 +1,12 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 
-import type { Animo, Copia, Gesto, Pose, PorUltra, Vista } from '../types'
+import type { Animo, Copia, Gesto, Idioma, Pose, PorUltra, Vista } from '../types'
 import {
   ALTO, ANCHO, CELDAS, DIVIDE_MS, ESCALA, MAX_COPIAS, PIE, SEPARACION, TRANCO,
   celdas, dura, globo, recorrido, separada, sitios, svg, svgCopia, svgDestello, svgFondo, svgLetreros,
 } from './dibujo'
+import { AYUDA, ordenDe, traduce } from './idioma'
 import { SALE_MS, svgUltra } from './ultra'
 
 const CALMA: Animo = {
@@ -37,6 +38,7 @@ const porUltra = atom({ plugin: 'mascot-v2', key: 'porUltra' } as const, SIN_ULT
 const mimos = atom({ plugin: 'mascot-v2', key: 'mimos' } as const, 0)
 const vista = atom({ plugin: 'mascot-v2', key: 'vista' } as const, 'completa')
 const seMueve = atom({ plugin: 'mascot-v2', key: 'seMueve' } as const, true)
+const idioma = atom({ plugin: 'mascot-v2', key: 'idioma' } as const, 'es')
 
 const GESTO_MS = 6_000
 const SUENO_MS = 5 * 60_000
@@ -50,6 +52,8 @@ const ESCALON_MS = 220
 // Una copia no cambia de pose más a menudo: cada cambio es un dibujo que enviar.
 const POSE_MS = 2_500
 const DEMO_MS = 9_000
+// Lo que espera, tras recargarse, a saber si hay trabajo en marcha.
+const RECUPERA_MS = 2_000
 // Lo que dura la muestra de `/gatita ultra`.
 const MUESTRA_MS = 12_000
 // La línea de ultracode va por fuera de la banda, sin tocar a la gatita ni el botón: lo que se
@@ -195,6 +199,15 @@ const topes = new Map<string, number>()
 const lanzados = new Map<string, Pick<Copia, 'esUltra' | 'tarea'>>()
 /** Los que tienen un turno en marcha: puede saberse antes que lo anterior. */
 const enMarcha = new Set<string>()
+/** Las copias de antes de recargarse, hasta saber si la sesión sigue ocupada. */
+let deAntes: Copia[] = []
+/** Y si entonces estaba a mitad de un turno. */
+let aMedias = false
+/** La sesión hace algo, aunque el turno haya acabado: esperar a un workflow, por ejemplo. */
+let ocupada = false
+/** Al acabar el turno quedaba algo de fondo, como un comando: con eso la sesión está libre. */
+let deFondo = false
+let olvido: Timer | undefined
 const relevos = new Map<string, Timer>()
 const ultimaPose = new Map<string, number>()
 /** Las copias que aún no podían cambiar de pose, y cuándo se mira otra vez. */
@@ -272,12 +285,12 @@ const aDormirLuego = ($: EngineInterface) => {
   siesta = $.clock.after(SUENO_MS, () => void seDuerme($))
 }
 
-/** Se duerme, salvo que esté trabajando o haya agentes en marcha: entonces, más tarde. */
+/** Se duerme, salvo que haya algo en marcha, también de fondo: entonces, más tarde. */
 async function seDuerme($: EngineInterface) {
   const antes = divisiones
   const manda = (await read($, copias)).length > 0
   // Puede dividirse justo ahora: por eso se mira otra vez al escribir, como en `camina`.
-  const puede = (a: Animo) => a.estado === 'calma' && divisiones === antes
+  const puede = (a: Animo) => a.estado === 'calma' && !ocupada && !deFondo && divisiones === antes
   const seDurmio = !manda && (await cambia($, () => ({ dormida: true, gesto: null }), puede))
   if (!seDurmio) {
     aDormirLuego($)
@@ -600,6 +613,37 @@ const juntaTodas = async ($: EngineInterface) => {
   }
 }
 
+/**
+ * Tras recargarse a mitad de un trabajo, sigue con él y las copias vuelven a su hueco. Los agentes
+ * de un workflow no salen en `$.agent.list()`: solo se sabe de ellos por lo que ya se veía.
+ */
+const recupera = async ($: EngineInterface) => {
+  if (!ocupada) {
+    return
+  }
+  if (aMedias) {
+    aMedias = false
+    await cambia($, a => (a.estado === 'calma' ? { estado: 'piensa', dormida: false } : {}))
+  }
+  if (deAntes.length === 0) {
+    return
+  }
+  const vuelven = deAntes
+  deAntes = []
+  for (const { id, esUltra, tarea } of vuelven) {
+    enMarcha.add(id)
+    lanzados.set(id, { esUltra, tarea })
+  }
+  await update($, copias, todas => [
+    ...todas,
+    ...vuelven
+      .filter(v => !todas.some(c => c.id === v.id || c.hueco === v.hueco))
+      .map((v): Copia => ({ ...v, fase: 'aqui', retraso: 0 })),
+  ])
+  await cambia($, () => ({ dormida: false }))
+  await apuntaUltra($)
+}
+
 /** Un agente empieza un turno. Las tareas internas (compactar) no son agentes. */
 const empiezaAgente = async ($: EngineInterface, id: string) => {
   enMarcha.add(id)
@@ -681,16 +725,17 @@ const mima = async ($: EngineInterface) => {
   await $.store.set('mimos', n + 1)
 }
 
+const registra = ($: EngineInterface, cual: Idioma) => {
+  const { description, argumentHint } = AYUDA[cual]
+  return $.command.register({ name: 'gatita', description, argumentHint, immediate: true })
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const empezo = await next(e)
-    await $.command.register({
-      name: 'gatita',
-      description:
-        'La gatita: completa, asomada, oculta, quieta, animada, camina, divide, ultra o mimo',
-      argumentHint: '[completa|asomada|oculta|quieta|animada|camina|divide 5|ultra|mimo]',
-      immediate: true,
-    })
+    const hablaba: Idioma = (await $.store.get('idioma')) === 'en' ? 'en' : 'es'
+    await update($, idioma, () => hablaba)
+    await registra($, hablaba)
     const guardados = await $.store.get('mimos')
     const guardada = await $.store.get('vista')
     const animada = await $.store.get('seMueve')
@@ -699,7 +744,9 @@ export const register: Register = on => {
       guardada === 'asomada' || guardada === 'oculta' ? guardada : 'completa',
     )
     await update($, seMueve, () => animada !== false)
+    const { estado } = await read($, animo)
     await update($, animo, (a): Animo => ({ ...CALMA, x: a.x }))
+    const habia = await read($, copias)
     await update($, copias, () => [])
     await update($, apretada, () => false)
     // También al recargarse: del modo se acuerda; de lo demás ya no hay quien avise.
@@ -709,10 +756,20 @@ export const register: Register = on => {
     await gesto($, { pose: 'hug', texto: saludo(hora), hace: '¡Hola!' })
     aDormirLuego($)
     viveLuego($)
-    for (const { id, status } of await $.agent.list()) {
-      if (status === 'running') {
-        await empiezaAgente($, id)
-      }
+    const corren = (await $.agent.list()).filter(a => a.status === 'running').map(a => a.id)
+    deAntes = habia.filter(
+      c => c.fase !== 'sale' && !c.id.startsWith('demo-') && (c.esUltra || corren.includes(c.id)),
+    )
+    aMedias = estado !== 'calma'
+    // Si al recargarse sigue ocupada, el motor lo repite enseguida; si no, ya no trabaja nadie.
+    olvido?.cancel()
+    olvido = $.clock.after(RECUPERA_MS, () => {
+      deAntes = []
+      aMedias = false
+    })
+    await recupera($)
+    for (const id of corren) {
+      await empiezaAgente($, id)
     }
 
     return empezo
@@ -747,6 +804,7 @@ export const register: Register = on => {
     } else {
       siesta?.cancel()
       finGesto?.cancel()
+      deFondo = false
       enCurso = 0
       await cambia($, () => ({
         estado: 'piensa',
@@ -845,6 +903,15 @@ export const register: Register = on => {
 
   // Un permiso o una pregunta pendientes: la gatita avisa de que toca responder.
   on('session.state', async ($, e, next) => {
+    ocupada = e.status !== 'idle'
+    if (ocupada) {
+      await recupera($)
+    } else {
+      deAntes = []
+      aMedias = false
+      // El sueño cuenta desde que no queda nada en marcha.
+      aDormirLuego($)
+    }
     if (e.status === 'waiting') {
       finGesto?.cancel()
       const detalle =
@@ -876,12 +943,20 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // De las tareas de fondo solo mira si queda alguna. Cuando una acaba empieza otro turno.
+  on('classic.Stop', ($, e, next) => {
+    deFondo = (e.background_tasks ?? []).some(t => t.status === 'running')
+    return next(e)
+  })
+
   on('turn.complete', async ($, e, next) => {
     if (e.agentId !== undefined) {
       enMarcha.delete(e.agentId)
+      deAntes = deAntes.filter(c => c.id !== e.agentId)
       await junta($, e.agentId)
     } else {
       sosiego?.cancel()
+      aMedias = false
       enCurso = 0
       await cambia($, () => ({ estado: 'calma', detalle: '' }))
       await gesto(
@@ -905,7 +980,10 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'gatita' }, async ($, e) => {
-    const [orden = '', numero = ''] = e.args.trim().toLowerCase().split(/\s+/)
+    const [dicha = '', numero = ''] = e.args.trim().toLowerCase().split(/\s+/)
+    const orden = ordenDe(dicha)
+    const habla = await read($, idioma)
+    const di = (es: string, en: string) => ({ text: habla === 'en' ? en : es })
     const pon = async (v: Vista) => {
       await update($, vista, () => v)
       await $.store.set('vista', v)
@@ -915,64 +993,84 @@ export const register: Register = on => {
       case 'completa':
       case 'asomada':
         await pon(orden)
-        return { text: `Gatita ${orden}.` }
+        return di(`Gatita ${orden}.`, orden === 'completa' ? 'Full kitty.' : 'Peeking kitty.')
       case 'oculta':
         await pon('oculta')
-        return { text: 'Gatita escondida. Vuelve con /gatita.' }
+        return di('Gatita escondida. Vuelve con /gatita.', 'Kitty hidden. Bring her back with /gatita.')
       case 'quieta':
       case 'animada':
         await update($, seMueve, () => orden === 'animada')
         await $.store.set('seMueve', orden === 'animada')
-        return { text: `Gatita ${orden}.` }
+        return di(`Gatita ${orden}.`, orden === 'animada' ? 'Kitty animated.' : 'Kitty still.')
+      case 'english':
+      case 'español': {
+        const nuevo: Idioma = orden === 'english' ? 'en' : 'es'
+        await update($, idioma, () => nuevo)
+        await $.store.set('idioma', nuevo)
+        await registra($, nuevo)
+        return {
+          text:
+            nuevo === 'en' ?
+              'The kitty speaks English now. Go back with /gatita español.'
+            : 'La gatita habla español. Para el inglés, /gatita english.',
+        }
+      }
       case 'divide': {
         const n = Math.min(MAX_COPIAS, Math.max(1, Math.round(Number(numero)) || 4))
         await demuestra($, n)
-        return { text: `Así se divide con ${n === 1 ? 'un agente' : `${n} agentes`} (es una demostración).` }
+        return di(
+          `Así se divide con ${n === 1 ? 'un agente' : `${n} agentes`} (es una demostración).`,
+          `This is how she splits with ${n === 1 ? 'one agent' : `${n} agents`} (just a demo).`,
+        )
       }
       case 'ultra': {
         finMuestra?.cancel()
         if ((await read($, ultra)) !== 'si') {
           await apuntaUltra($, () => ({ prueba: true }))
           finMuestra = $.clock.after(MUESTRA_MS, () => void apuntaUltra($, () => ({ prueba: false })))
-          return { text: 'Así se ve la línea de ultracode (es una muestra, se quita sola).' }
+          return di(
+            'Así se ve la línea de ultracode (es una muestra, se quita sola).',
+            'This is the ultracode line (just a preview, it goes away by itself).',
+          )
         }
         await apuntaUltra($, () => ({ modo: false, palabra: false, prueba: false }))
-        return {
-          text:
-            (await read($, ultra)) === 'si' ?
-              'Hay un workflow en marcha: la línea se quita cuando acabe.'
-            : 'Línea de ultracode quitada.',
-        }
+        return (await read($, ultra)) === 'si' ?
+            di(
+              'Hay un workflow en marcha: la línea se quita cuando acabe.',
+              'A workflow is running: the line goes away when it ends.',
+            )
+          : di('Línea de ultracode quitada.', 'Ultracode line removed.')
       }
       case 'camina': {
         if ((await read($, copias)).length > 0) {
-          return { text: 'Ahora está dividida: pasea cuando vuelva a ser una.' }
+          return di(
+            'Ahora está dividida: pasea cuando vuelva a ser una.',
+            'She is split right now: she walks once she is one again.',
+          )
         }
         if (tope < TRANCO) {
-          return { text: 'Aquí no hay sitio para pasear.' }
+          return di('Aquí no hay sitio para pasear.', 'There is no room to walk here.')
         }
         // Desde donde va ahora: a mitad de un paseo, `x` es el sitio del que salió.
         const x = donde(await read($, animo), await $.clock.now())
         const sale = await camina($, x > tope / 2 ? 0 : tope)
-        return {
-          text: sale ? 'La gatita sale de paseo.' : 'Ahora está trabajando: pasea cuando termine.',
-        }
+        return sale ?
+            di('La gatita sale de paseo.', 'The kitty goes for a walk.')
+          : di(
+              'Ahora está trabajando: pasea cuando termine.',
+              'She is working right now: she walks when she is done.',
+            )
       }
       case 'mimo':
         await mima($)
         return { text: '♥' }
       case '':
         await pon((await read($, vista)) === 'oculta' ? 'completa' : 'oculta')
-        return {
-          text:
-            (await read($, vista)) === 'oculta' ?
-              'Gatita escondida. Vuelve con /gatita.'
-            : 'Aquí está la gatita.',
-        }
+        return (await read($, vista)) === 'oculta' ?
+            di('Gatita escondida. Vuelve con /gatita.', 'Kitty hidden. Bring her back with /gatita.')
+          : di('Aquí está la gatita.', 'Here is the kitty.')
       default:
-        return {
-          text: 'Usa /gatita completa, asomada, oculta, quieta, animada, camina, divide, ultra o mimo.',
-        }
+        return { text: AYUDA[habla].usa }
     }
   })
 
@@ -990,11 +1088,19 @@ export const register: Register = on => {
     const todas = await read($, copias)
     const activas = todas.filter(c => c.fase !== 'sale')
     const conUltra = activas.some(c => c.esUltra)
+    const habla = await read($, idioma)
+    const ingles = habla === 'en'
+    const t = (dicho: string) => traduce(habla, dicho)
+    // La tarea de un agente es de quien la escribió: solo se traducen las de la demostración.
+    const tareaDeCopia = (c: Copia) => (c.id.startsWith('demo-') ? t(c.tarea) : c.tarea)
+    const varios = `${activas.length} ${ingles ? 'agents' : 'agentes'}`
     const agentes =
       activas.length === 0 ? ''
-      : `${conUltra ? 'Ultracode · ' : ''}${activas.length === 1 ? '1 agente' : `${activas.length} agentes`}`
-    const alCargo = `Administrando a ${activas.length === 1 ? 'un agente' : `${activas.length} agentes`}`
-    const boton = `♥ Dar mimo · ${cuantos}`
+      : `${conUltra ? 'Ultracode · ' : ''}${activas.length > 1 ? varios : ingles ? '1 agent' : '1 agente'}`
+    const alCargo =
+      ingles ? `Managing ${activas.length === 1 ? 'one agent' : varios}`
+      : `Administrando a ${activas.length === 1 ? 'un agente' : varios}`
+    const boton = `♥ ${ingles ? 'Pet' : 'Dar mimo'} · ${cuantos}`
 
     if (e.surface === 'terminal') {
       const { Box, Button, Raster, Text } = $.ui.resolve(e)
@@ -1003,7 +1109,10 @@ export const register: Register = on => {
       const cabe = e.props.maxRows >= CELDAS.filas + lineas && total >= CELDAS.columnas
       const suyo = Math.max(0, total - CELDAS.columnas) * 3
       const a = await mide($, e.surface, suyo, leido)
-      const { pose, texto, hace = texto } = escena(a, activas.length > 0)
+      const visto = escena(a, activas.length > 0)
+      const { pose } = visto
+      const texto = t(visto.texto)
+      const hace = t(visto.hace ?? visto.texto)
       // Aquí no hay letreros a los que dejar sitio (lo que hacen va en una línea), pero
       // si la app también está mirando, manda la suya.
       if (topes.size === 1) {
@@ -1053,7 +1162,9 @@ export const register: Register = on => {
           )}
           {activas.length > 0 && (
             <Text dimColor wrap="truncate-end">
-              {activas.map(c => (c.tarea === '' ? c.hace : `${c.tarea}: ${c.hace}`)).join(' · ')}
+              {activas
+                .map(c => (c.tarea === '' ? t(c.hace) : `${tareaDeCopia(c)}: ${t(c.hace)}`))
+                .join(' · ')}
             </Text>
           )}
           <Box alignItems="flex-end" gap={2}>
@@ -1079,7 +1190,10 @@ export const register: Register = on => {
     const ancho = Math.max(ANCHO + 4, cabe - (cabe % 5))
     const suyo = ancho - ANCHO
     const a = await mide($, e.surface, suyo, leido)
-    const { pose, texto, hace = texto } = escena(a, activas.length > 0)
+    const visto = escena(a, activas.length > 0)
+    const { pose } = visto
+    const texto = t(visto.texto)
+    const hace = t(visto.hace ?? visto.texto)
     ancha = separada(modo)
 
     const x = Math.min(a.x, suyo)
@@ -1100,7 +1214,7 @@ export const register: Register = on => {
     const seDivide = mueve && visibles.some(c => c.fase === 'llega' && c.origen < 0)
     const conLetreros = dividida && separacion === ancha
     const puestas = visibles.filter(c => c.fase === 'aqui' || c.fase === 'pasa')
-    const letreros = [{ x, texto: hace }, ...puestas.map(c => ({ x: xDe(c.hueco), texto: c.hace }))]
+    const letreros = [{ x, texto: hace }, ...puestas.map(c => ({ x: xDe(c.hueco), texto: t(c.hace) }))]
       .filter(l => conLetreros && l.texto !== '')
     // Solo crecen las estrellas y los letreros: los demás dibujos no se vuelven a cargar.
     const crecida = { ...tamano, height: Math.round((ALTO[modo] + PIE[modo]) * escala) }
@@ -1111,10 +1225,12 @@ export const register: Register = on => {
             {
               id: 'gatita', x, tarea: '',
               detalle:
-                texto === AL_MANDO.texto && activas.length > 0 ? alCargo
-                : texto || hace || 'Descansando',
+                visto.texto === AL_MANDO.texto && activas.length > 0 ? alCargo
+                : texto || hace || t('Descansando'),
             },
-            ...puestas.map(c => ({ ...c, x: xDe(c.hueco) })),
+            ...puestas.map(c => ({
+              ...c, x: xDe(c.hueco), tarea: tareaDeCopia(c), detalle: t(c.detalle),
+            })),
           ],
           separacion, ancho, escala,
         )
@@ -1177,7 +1293,7 @@ export const register: Register = on => {
                     turno: c.hueco + 1,
                     seMueve: mueve,
                   })}
-                  alt={`Copia: ${ALT[c.pose]}`}
+                  alt={`${ingles ? 'Copy' : 'Copia'}: ${t(ALT[c.pose])}`}
                   {...tamano}
                 />
               </Box>
@@ -1185,7 +1301,7 @@ export const register: Register = on => {
             <Box key="gatita" {...(dividida ? { position: 'absolute', top: 0, left: 0 } : {})}>
               <Svg
                 source={svg(dibujo)}
-                alt={texto === '' ? ALT[pose] : `${ALT[pose]}: ${texto}`}
+                alt={texto === '' ? t(ALT[pose]) : `${t(ALT[pose])}: ${texto}`}
                 {...tamano}
               />
             </Box>
@@ -1198,7 +1314,7 @@ export const register: Register = on => {
               <Box key="letreros" position="absolute" top={0} left={0}>
                 <Svg
                   source={svgLetreros({ encuadre: modo, ancho, letreros })}
-                  alt={`Letreros: ${letreros.map(l => l.texto).join(', ')}`}
+                  alt={`${ingles ? 'Signs' : 'Letreros'}: ${letreros.map(l => l.texto).join(', ')}`}
                   {...crecida}
                 />
               </Box>

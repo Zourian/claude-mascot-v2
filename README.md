@@ -13,14 +13,21 @@ mismo píxel y paleta.
 - Cuando Claude lanza agentes se divide: una copia por agente, que hace lo que hace el suyo y se
   junta con ella al terminar. Con ultracode (los agentes de un workflow) lo dice y salen
   estrellas. Dibuja hasta ocho copias, según el ancho, y al lado pone cuántos agentes hay.
-- Con agentes en marcha no se duerme: si no tiene otra cosa que hacer, los administra con su
-  tabla de pendientes y, a ratos, planea, anota, revisa o los anima.
+- Mientras quede algo en marcha, también de fondo, no se duerme; de esas tareas solo mira si
+  queda alguna. Con agentes, si no tiene otra cosa que hacer, los administra con su tabla de
+  pendientes y, a ratos, planea, anota, revisa o los anima.
 - Dividida, cada una lleva a los pies un letrero con lo que hace. Si son tantas que no caben, se
   juntan más y se quitan los letreros. Al pasar el ratón por una sale su tarea y lo que hace.
 - El botón de la derecha le da un mimo y lleva la cuenta.
 - `/gatita` la esconde o la devuelve. También: `completa`, `asomada`, `quieta`, `animada`,
   `camina`, `mimo`, `divide 5` para verla dividirse sin lanzar agentes, y `ultra` para ver la
   línea de ultracode.
+
+## Dos variantes: español e inglés
+
+Habla español de entrada. Con `/gatita english` pasa al inglés entera (lo que dice, los letreros, el
+botón y la ayuda) y con `/gatita español` vuelve. Se acuerda para las próximas sesiones. Las órdenes
+valen en los dos idiomas: `hidden` es `oculta`. This page in English: [README.en.md](README.en.md).
 
 ## La línea de ultracode
 

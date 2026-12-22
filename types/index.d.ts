@@ -72,6 +72,9 @@ export type PorUltra = {
   prueba: boolean
 }
 
+/** Las dos variantes: la española, que es la de siempre, y la inglesa. */
+export type Idioma = 'es' | 'en'
+
 export type Vista = 'completa' | 'asomada' | 'oculta'
 
 declare module 'claude-code' {
@@ -86,6 +89,7 @@ declare module 'claude-code' {
       mimos: number
       vista: Vista
       seMueve: boolean
+      idioma: Idioma
     }
   }
 }
