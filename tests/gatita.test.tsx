@@ -1,50 +1,11 @@
-import { expect, mock, test } from 'claude-code/testing'
+import { expect, test } from 'claude-code/testing'
 
-const BANDA = {
-  plugin: 'mascot-v2',
-  component: 'AbovePrompt',
-  requestId: 'above-prompt',
-  props: {
-    hasSurvey: false,
-    isCollapsed: false,
-    isWorking: false,
-    maxRows: 20,
-    bodyColumns: 100,
-    scroll: { offset: 0, bodyRows: 20 },
-    view: {},
-  },
-} as const
+import { recorrido, TRANCO } from '../hooks/dibujo'
+import {
+  acaba1, BANDA, cuenta, empieza, empieza1, lanza, monta, motor, RATO, SUPERFICIES, tecla,
+} from './ayuda'
 
-const SUPERFICIES = ['terminal', 'desktop', 'vscode', 'mobile'] as const
-
-const motor = (on: any) => {
-  const reloj = mock.clock(on)
-  mock.store(on)
-  on('command.register', () => ({ value: { command: 'gatita' } }))
-  on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
-  on('session.state', (_: any, e: any) => ({ status: e.status }))
-  on('turn.start', (_: any, e: any) => ({ turnId: e.turnId }))
-  on('turn.complete', () => ({ text: '' }))
-  on('ui.blit', () => ({ value: undefined }))
-  on('prompt.edit', (_: any, e: any) => ({ text: e.text + e.inputText, cursor: 0 }))
-  return reloj
-}
-
-const empieza = ($: any) =>
-  $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-
-const monta = async ($: any) => {
-  const ui: any = await $.ui.mount({ ...BANDA, surface: 'desktop' })
-  const svg = async () => ((await ui.find({ type: 'Svg' })) as any)?.props
-  return { ui, svg, alt: async (): Promise<string> => (await svg())?.alt }
-}
-
-const tecla = ($: any) =>
-  $.prompt.edit({
-    origin: { kind: 'composer' }, text: 'hol', cursor: 3, start: 3, end: 3, inputText: 'a',
-  })
-
-test('se dibuja en todas las superficies', async ($, on) => {
+test('se dibuja en todas las superficies', RATO, async ($, on) => {
   motor(on)
   await empieza($)
   for (const surface of SUPERFICIES) {
@@ -56,7 +17,7 @@ test('se dibuja en todas las superficies', async ($, on) => {
   }
 })
 
-test('cada herramienta tiene su pose, y celebra al terminar', async ($, on) => {
+test('cada herramienta tiene su pose, y celebra al terminar', RATO, async ($, on) => {
   const reloj = motor(on)
   let durante = ''
   let banda: any
@@ -83,9 +44,11 @@ test('cada herramienta tiene su pose, y celebra al terminar', async ($, on) => {
   await banda.ui.unmount()
 })
 
-test('teclea mientras la persona escribe y para cuando para', async ($, on) => {
+test('teclea mientras la persona escribe y para cuando para', RATO, async ($, on) => {
   const reloj = motor(on)
   await empieza($)
+  // Quieta no se le ocurre nada por su cuenta, que taparía lo que se mira aquí.
+  await $.command.run({ command: 'gatita', args: 'quieta' } as any)
   await reloj.advance(6_100)
   const { ui, alt } = await monta($)
   await tecla($)
@@ -100,7 +63,7 @@ test('teclea mientras la persona escribe y para cuando para', async ($, on) => {
   await ui.unmount()
 })
 
-test('camina, y si la interrumpen se queda donde iba', async ($, on) => {
+test('camina, y si la interrumpen se queda donde iba', RATO, async ($, on) => {
   const reloj = motor(on)
   await empieza($)
   const { ui, alt, svg } = await monta($)
@@ -110,13 +73,14 @@ test('camina, y si la interrumpen se queda donde iba', async ($, on) => {
   await reloj.advance(3_000)
   await $.turn.start({ text: 'hola', turnId: 't1' } as any)
   expect(await alt()).toMatch(/pensando/)
-  // 3 s a 2 píxeles cada 36 ms son 166, más el margen de esa pose en el lienzo.
+  // Lo que lleva andado en 3 s, más el margen de esa pose en el lienzo.
+  const va = recorrido(20 * TRANCO, 3_000)
   const x = Number(/translate\((\d+) /.exec((await svg()).source)?.[1])
-  expect(x > 167 && x < 178).toBe(true)
+  expect(va > 120 && x > va && x < va + 12).toBe(true)
   await ui.unmount()
 })
 
-test('por su cuenta pasea y hace cosas; sin actividad, se duerme', async ($, on) => {
+test('por su cuenta pasea y hace cosas; sin actividad, se duerme', RATO, async ($, on) => {
   const reloj = motor(on)
   await empieza($)
   const { ui, alt } = await monta($)
@@ -134,7 +98,7 @@ test('por su cuenta pasea y hace cosas; sin actividad, se duerme', async ($, on)
   await ui.unmount()
 })
 
-test('el botón da mimos por turnos y lleva la cuenta', async ($, on) => {
+test('el botón da mimos por turnos y lleva la cuenta', RATO, async ($, on) => {
   motor(on)
   await empieza($)
   const { ui, alt } = await monta($)
@@ -146,7 +110,7 @@ test('el botón da mimos por turnos y lleva la cuenta', async ($, on) => {
   await ui.unmount()
 })
 
-test('avisa cuando espera un permiso', async ($, on) => {
+test('avisa cuando espera un permiso', RATO, async ($, on) => {
   motor(on)
   await empieza($)
   await $.turn.start({ text: 'hola', turnId: 't1' } as any)
@@ -156,7 +120,7 @@ test('avisa cuando espera un permiso', async ($, on) => {
   await ui.unmount()
 })
 
-test('/gatita la esconde, la asoma y la deja quieta', async ($, on) => {
+test('/gatita la esconde, la asoma y la deja quieta', RATO, async ($, on) => {
   motor(on)
   await empieza($)
   const corre = (args: string) => $.command.run({ command: 'gatita', args } as any)
@@ -167,5 +131,124 @@ test('/gatita la esconde, la asoma y la deja quieta', async ($, on) => {
   expect((await svg()).height).toBe(128)
   await corre('quieta')
   expect((await svg()).source.includes('@keyframes')).toBe(false)
+  await ui.unmount()
+})
+
+test('con ultracode hay una copia por agente, y se juntan al acabar', RATO, async ($, on) => {
+  const reloj = motor(on)
+  const spawn = lanza($, on)
+  await empieza($)
+  await reloj.advance(6_100)
+  const { ui } = await monta($)
+  expect((await cuenta(ui)).copias).toHaveLength(0)
+
+  await $.turn.start({ text: 'hola', turnId: 't1' } as any)
+  for (let i = 1; i <= 3; i++) {
+    await spawn({ runId: 'wf_1', agentIndex: i })
+    await empieza1($, `a${i}`)
+  }
+  let v = await cuenta(ui)
+  expect(v.copias).toHaveLength(3)
+  expect(v.textos).toMatch(/Ultracode · 3 agentes/)
+  expect(v.copias.every((c: any) => c.source.includes('@keyframes va{'))).toBe(true)
+
+  // Ya en su sitio, el dibujo no repite la división.
+  await reloj.advance(2_500)
+  v = await cuenta(ui)
+  expect(v.copias.some((c: any) => c.source.includes('@keyframes va{'))).toBe(false)
+
+  await acaba1($, 'a2')
+  v = await cuenta(ui)
+  expect(v.copias).toHaveLength(3)
+  expect(v.textos).toMatch(/2 agentes/)
+  await reloj.advance(1_000)
+  expect((await cuenta(ui)).copias).toHaveLength(2)
+
+  await acaba1($, 'a1')
+  await acaba1($, 'a3')
+  await reloj.advance(1_000)
+  v = await cuenta(ui)
+  expect(v.copias).toHaveLength(0)
+  expect(v.textos).toBe('')
+  await ui.unmount()
+})
+
+test('da igual si el turno del agente empieza antes de saber que se lanzó', RATO, async ($, on) => {
+  const reloj = motor(on)
+  const spawn = lanza($, on)
+  await empieza($)
+  const { ui } = await monta($)
+  await empieza1($, 'a1')
+  expect((await cuenta(ui)).copias).toHaveLength(0)
+  await spawn()
+  const v = await cuenta(ui)
+  expect(v.copias).toHaveLength(1)
+  expect(v.textos).toMatch(/1 agente/)
+  expect(/Ultracode/.test(v.textos)).toBe(false)
+  // Una tarea interna, que nadie lanzó ni está en la lista, no cuenta.
+  await empieza1($, 'compacta')
+  expect((await cuenta(ui)).copias).toHaveLength(1)
+  await reloj.advance(100)
+  await ui.unmount()
+})
+
+test('cada copia hace lo que hace su agente', RATO, async ($, on) => {
+  const reloj = motor(on)
+  const spawn = lanza($, on)
+  on('tool.call', () => ({ result: {} }) as any)
+  await empieza($)
+  const { ui } = await monta($)
+  await spawn()
+  await empieza1($, 'a1')
+  await reloj.advance(1_000)
+  expect((await cuenta(ui)).copias[0].alt).toMatch(/pensando/)
+  await $.tool.call({ tool: 'Edit', file_path: 'a', agentId: 'a1' } as any)
+  await reloj.advance(10)
+  expect((await cuenta(ui)).copias[0].alt).toMatch(/laptop/)
+  await ui.unmount()
+})
+
+test('con muchos agentes dibuja las que caben y dice cuántos son', RATO, async ($, on) => {
+  const reloj = motor(on)
+  const spawn = lanza($, on)
+  await empieza($)
+  const { ui } = await monta($)
+  for (let i = 1; i <= 16; i++) {
+    await spawn({ runId: 'wf_1', agentIndex: i })
+    await empieza1($, `a${i}`)
+  }
+  await reloj.advance(3_000)
+  let v = await cuenta(ui)
+  expect(v.copias).toHaveLength(8)
+  expect(v.textos).toMatch(/16 agentes/)
+  // Al acabar una, otra de las que no cabían ocupa su hueco.
+  await acaba1($, 'a1')
+  await reloj.advance(3_000)
+  v = await cuenta(ui)
+  expect(v.copias).toHaveLength(8)
+  expect(v.textos).toMatch(/15 agentes/)
+  // Si la sesión queda libre no hay agentes, aunque no se haya visto su final.
+  await $.session.state({ status: 'idle' })
+  await reloj.advance(3_000)
+  expect((await cuenta(ui)).copias).toHaveLength(0)
+  await ui.unmount()
+})
+
+test('/gatita divide la muestra dividida en todas las superficies', RATO, async ($, on) => {
+  const reloj = motor(on)
+  await empieza($)
+  await $.command.run({ command: 'gatita', args: 'divide 3' } as any)
+  for (const surface of SUPERFICIES) {
+    const ui: any = await $.ui.mount({ ...BANDA, surface })
+    const v = surface === 'terminal' ? undefined : await cuenta(ui)
+    expect(v?.copias.length ?? 3).toBe(3)
+    expect(await ui.find({ type: 'Text', text: /3 agentes/ })).toBeDefined()
+    await ui.unmount()
+  }
+  const camina: any = await $.command.run({ command: 'gatita', args: 'camina' } as any)
+  expect(camina.text).toMatch(/dividida/)
+  const { ui } = await monta($)
+  await reloj.advance(12_000)
+  expect((await cuenta(ui)).copias).toHaveLength(0)
   await ui.unmount()
 })

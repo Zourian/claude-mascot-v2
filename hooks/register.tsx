@@ -1,8 +1,12 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 
-import type { Animo, Gesto, Pose, Vista } from '../types'
-import { ALTO, ANCHO, AVANCE, CELDAS, CUADRO_MS, ESCALA, TRANCO, celdas, svg } from './dibujo'
+import type { Animo, Copia, Gesto, Pose, PorUltra, Vista } from '../types'
+import {
+  ALTO, ANCHO, CELDAS, DIVIDE_MS, ESCALA, MAX_COPIAS, PIE, SEPARACION, TRANCO,
+  celdas, dura, globo, recorrido, separada, sitios, svg, svgCopia, svgDestello, svgFondo, svgLetreros,
+} from './dibujo'
+import { CELDA, SALE_MS, svgUltra } from './ultra'
 
 const CALMA: Animo = {
   estado: 'calma',
@@ -19,6 +23,17 @@ const CALMA: Animo = {
 const animo = atom({ plugin: 'mascot-v2', key: 'animo' } as const, CALMA, {
   shape: 'animo-2',
 })
+const copias = atom({ plugin: 'mascot-v2', key: 'copias' } as const, [] as Copia[], {
+  shape: 'copias-2',
+})
+const apretada = atom({ plugin: 'mascot-v2', key: 'apretada' } as const, false)
+const ultra = atom({ plugin: 'mascot-v2', key: 'ultra' } as const, 'no')
+const SIN_ULTRA: PorUltra = {
+  ajuste: false, modo: false, palabra: false, flujos: 0, prueba: false,
+}
+const porUltra = atom({ plugin: 'mascot-v2', key: 'porUltra' } as const, SIN_ULTRA, {
+  shape: 'porUltra-1',
+})
 const mimos = atom({ plugin: 'mascot-v2', key: 'mimos' } as const, 0)
 const vista = atom({ plugin: 'mascot-v2', key: 'vista' } as const, 'completa')
 const seMueve = atom({ plugin: 'mascot-v2', key: 'seMueve' } as const, true)
@@ -30,6 +45,17 @@ const SOSIEGO_MS = 1_500
 // Sigue tecleando un momento tras la última tecla de la persona.
 const TECLEO_MS = 2_500
 const TIC_MS = 250
+// Si se desprenden varias a la vez, cada una sale un poco después de su vecina.
+const ESCALON_MS = 220
+// Una copia no cambia de pose más a menudo: cada cambio es un dibujo que enviar.
+const POSE_MS = 2_500
+const DEMO_MS = 9_000
+// De ancho, el fondo va sobrado: cuánto mide una columna no se sabe, y lo que sobre se recorta.
+const COLUMNA_ULTRA = 10
+// Lo que tarda en llamar a un agente antes de ponerse a administrar.
+const LLAMADA_MS = 3_000
+// Lo que ocupa una letra en la columna del botón, tirando a mucho: la fuente es de la app.
+const LETRA_BOTON = 8
 
 // Los mismos tres mimos del widget, por turnos.
 const MIMOS: readonly Gesto[] = [
@@ -43,42 +69,57 @@ const OCURRENCIAS: readonly Gesto[] = [
   { pose: 'think', texto: '' },
   { pose: 'helper', texto: 'Mira esto' },
   { pose: 'helper', texto: '¿Te ayudo?' },
-  { pose: 'teclea', texto: 'Un ratito de código' },
-  { pose: 'hug', texto: '¡Aquí estoy!' },
+  { pose: 'teclea', texto: 'Un ratito de código', hace: 'Programando' },
+  { pose: 'hug', texto: '¡Aquí estoy!', hace: '¡Aquí!' },
   { pose: 'shy', texto: 'Nya~' },
 ]
 
-const TAREAS: Readonly<Record<string, Gesto>> = {
-  Bash: { pose: 'teclea', texto: 'Ejecutando un comando' },
-  PowerShell: { pose: 'teclea', texto: 'Ejecutando un comando' },
-  Edit: { pose: 'teclea', texto: 'Editando código' },
-  Write: { pose: 'teclea', texto: 'Escribiendo un archivo' },
-  NotebookEdit: { pose: 'teclea', texto: 'Editando un notebook' },
-  Read: { pose: 'helper', texto: 'Leyendo archivos' },
-  Glob: { pose: 'helper', texto: 'Buscando archivos' },
-  Grep: { pose: 'helper', texto: 'Buscando en el código' },
-  WebSearch: { pose: 'helper', texto: 'Buscando en la web' },
-  WebFetch: { pose: 'helper', texto: 'Leyendo una página' },
-  Agent: { pose: 'hug', texto: '¡Refuerzos!' },
+// Con agentes en marcha y nada suyo que hacer, lleva la lista de lo que hacen.
+const AL_MANDO: Gesto = { pose: 'administra', texto: 'Administrando' }
+// Y lo que se le ocurre entonces, en vez de lo de arriba.
+const OCURRENCIAS_AL_MANDO: readonly Gesto[] = [
+  { pose: 'think', texto: 'Planeando lo que sigue', hace: 'Planeando' },
+  { pose: 'teclea', texto: 'Anotando los avances', hace: 'Anotando' },
+  { pose: 'helper', texto: 'Revisando los avances', hace: 'Revisando' },
+  { pose: 'hug', texto: '¡Ánimo, equipo!', hace: '¡Ánimo!' },
+]
+
+// `hace` va en el letrero: hasta once letras, o dos vecinos se pisarían.
+const TAREAS: Readonly<Record<string, Required<Gesto>>> = {
+  Bash: { pose: 'teclea', texto: 'Ejecutando un comando', hace: 'Ejecutando' },
+  PowerShell: { pose: 'teclea', texto: 'Ejecutando un comando', hace: 'Ejecutando' },
+  Edit: { pose: 'teclea', texto: 'Editando código', hace: 'Editando' },
+  Write: { pose: 'teclea', texto: 'Escribiendo un archivo', hace: 'Escribiendo' },
+  NotebookEdit: { pose: 'teclea', texto: 'Editando un notebook', hace: 'Editando' },
+  Read: { pose: 'helper', texto: 'Leyendo archivos', hace: 'Leyendo' },
+  Glob: { pose: 'helper', texto: 'Buscando archivos', hace: 'Buscando' },
+  Grep: { pose: 'helper', texto: 'Buscando en el código', hace: 'Buscando' },
+  WebSearch: { pose: 'helper', texto: 'Buscando en la web', hace: 'En la web' },
+  WebFetch: { pose: 'helper', texto: 'Leyendo una página', hace: 'En la web' },
+  Agent: { pose: 'hug', texto: '¡Refuerzos!', hace: 'Pide ayuda' },
+  Workflow: { pose: 'hug', texto: '¡Ultracode!', hace: '¡Ultracode!' },
+  SendMessage: { pose: 'administra', texto: 'Dando instrucciones', hace: 'Dirigiendo' },
 }
 
-const tareaDe = (herramienta: string): Gesto =>
+const tareaDe = (herramienta: string): Required<Gesto> =>
   TAREAS[herramienta] ??
   (herramienta.startsWith('mcp__') ?
-    { pose: 'helper', texto: 'Usando un conector' }
-  : { pose: 'helper', texto: 'Usando una herramienta' })
+    { pose: 'helper', texto: 'Usando un conector', hace: 'Un conector' }
+  : { pose: 'helper', texto: 'Usando una herramienta', hace: 'Usando algo' })
 
 const saludo = (hora: number) =>
   hora >= 5 && hora < 12 ? '¡Buenos días!'
   : hora >= 12 && hora < 19 ? '¡Buenas tardes!'
   : '¡Buenas noches!'
 
-const escena = (a: Animo): Gesto =>
+/** Lo que se ve de ella. Dividida (`manda`) no descansa: hay agentes a los que atender. */
+const escena = (a: Animo, manda = false): Gesto =>
   a.gesto ? a.gesto
-  : a.estado === 'espera' ? { pose: 'helper', texto: a.detalle }
-  : a.estado === 'trabaja' ? { pose: a.tarea, texto: a.detalle }
-  : a.estado === 'piensa' ? { pose: 'think', texto: '' }
-  : a.escribe ? { pose: 'teclea', texto: 'Tac, tac, tac…' }
+  : a.estado === 'espera' ? { pose: 'helper', texto: a.detalle, hace: 'Esperando' }
+  : a.estado === 'trabaja' ? { pose: a.tarea, texto: a.detalle, hace: a.hace }
+  : a.estado === 'piensa' ? { pose: 'think', texto: '', hace: 'Pensando' }
+  : a.escribe ? { pose: 'teclea', texto: 'Tac, tac, tac…', hace: 'Tac, tac…' }
+  : manda ? AL_MANDO
   : a.dormida ? { pose: 'sleep', texto: '' }
   : { pose: 'idle', texto: '' }
 
@@ -87,11 +128,41 @@ const ALT: Readonly<Record<Pose, string>> = {
   camina: 'Chica gato caminando',
   teclea: 'Chica gato escribiendo en una laptop',
   helper: 'Chica gato mostrando una tablet',
+  administra: 'Chica gato repasando una lista en su tabla',
   think: 'Chica gato pensando',
   sleep: 'Chica gato dormida abrazando una almohada',
   heart: 'Chica gato haciendo un corazón con las manos',
   hug: 'Chica gato con los brazos abiertos',
   shy: 'Chica gato con las manos en las mejillas',
+}
+
+/**
+ * Dónde responde cada una al ratón, y cuánto mide su tarjeta. En % del ancho, que
+ * es lo que cuadra con los dibujos: cuánto mide una celda no se sabe. La app solo
+ * admite % enteros, así que se redondean los bordes y no los anchos, que sumarían error.
+ */
+const enFranjas = <G extends { x: number; tarea: string; detalle: string }>(
+  gatitas: readonly G[], separacion: number, ancho: number, escala: number,
+) => {
+  const pct = (x: number) => Math.round((Math.min(ancho, Math.max(0, x)) * 100) / ancho)
+  let llevo = 0
+  return [...gatitas].sort((p, q) => p.x - q.x).map(g => {
+    const centro = g.x + ANCHO / 2
+    const desde = Math.max(llevo, pct(centro - separacion / 2))
+    const hasta = Math.max(desde + 1, pct(centro + separacion / 2))
+    const hueco = `${desde - llevo}%`
+    llevo = hasta
+    // Las de la mitad derecha crecen hacia la izquierda: fuera de la banda se corta.
+    const aLaDerecha = centro > ancho / 2
+    const libre = aLaDerecha ? hasta : 100 - desde
+    const letras = Math.min(240, Math.max(g.tarea.length * 8, g.detalle.length * 7.5) + 30)
+    const tarjeta = Math.min(libre, (letras * 100) / (ancho * escala))
+    return {
+      ...g, hueco, aLaDerecha,
+      ancho: `${hasta - desde}%`,
+      tarjeta: `${Math.floor((tarjeta * 100) / (hasta - desde))}%`,
+    }
+  })
 }
 
 let finGesto: Timer | undefined
@@ -103,83 +174,172 @@ let reloj: Timer | undefined
 let enCurso = 0
 let tecleando = false
 let paso = 0
+/** Cuántas veces se ha dividido: lo nota quien iba a echar a andar mientras tanto. */
+let divisiones = 0
 /** Hasta dónde puede ir, en píxeles del sprite; lo mide cada dibujo. */
 let tope = 0
+/** La separación con letreros, que depende de la escala; la pone también el dibujo. */
+let ancha = SEPARACION
+/** Lo que cabe en cada superficie: la app y la terminal, a la vez, no miden igual. */
+const topes = new Map<string, number>()
+
+/** Los agentes que se han lanzado, si fue un workflow quien los lanzó y para qué. */
+const lanzados = new Map<string, Pick<Copia, 'esUltra' | 'tarea'>>()
+/** Los que tienen un turno en marcha: puede saberse antes que lo anterior. */
+const enMarcha = new Set<string>()
+const relevos = new Map<string, Timer>()
+const ultimaPose = new Map<string, number>()
+let demos: Timer[] = []
+let finUltra: Timer | undefined
 
 /** Dónde va en este instante, a media caminata incluida. */
 const donde = (a: Animo, ahora: number): number => {
   if (a.paseo === null) {
     return a.x
   }
-  const parte = Math.min(1, Math.max(0, (ahora - a.paseo.desde) / a.paseo.ms))
-  return Math.round(a.x + (a.paseo.hasta - a.x) * parte)
+  const falta = a.paseo.hasta - a.x
+  return a.x + Math.sign(falta) * recorrido(Math.abs(falta), ahora - a.paseo.desde)
 }
 
-/** Cambia lo que hace; si iba caminando, se detiene donde esté. */
-const cambia = async ($: EngineInterface, cambio: (a: Animo) => Partial<Animo>) => {
+/** Parada donde esté, si iba caminando. */
+const detenida = (a: Animo, ahora: number): Animo =>
+  a.paseo ? { ...a, x: donde(a, ahora), paseo: null, gesto: null } : a
+
+/** Nadie la necesita ni está a otra cosa: puede hacer algo por su cuenta. */
+const estaLibre = (a: Animo) =>
+  a.estado === 'calma' && a.gesto === null && !a.dormida && !a.escribe
+/** Espera a los agentes que lanzó: eso también le deja ratos para lo suyo. */
+const estaAlMando = (a: Animo) =>
+  a.estado === 'trabaja' && a.tarea === 'administra' && a.gesto === null && !a.escribe
+
+/**
+ * Cambia lo que hace; si iba caminando, se detiene donde esté. Con `si`, solo cuando
+ * lo permite lo que hay al escribir, que ya puede no ser lo que se leyó. Dice si cambió.
+ */
+const cambia = async (
+  $: EngineInterface,
+  cambio: (a: Animo) => Partial<Animo>,
+  si: (a: Animo) => boolean = () => true,
+): Promise<boolean> => {
   const ahora = await $.clock.now()
+  let puede = true
   await update($, animo, (a): Animo => {
-    const quieta: Animo =
-      a.paseo ? { ...a, x: donde(a, ahora), paseo: null, gesto: null } : a
+    puede = si(a)
+    if (!puede) {
+      return a
+    }
+    const quieta = detenida(a, ahora)
     return { ...quieta, ...cambio(quieta) }
   })
+  return puede
+}
+
+/**
+ * Apunta lo que cabe en una superficie. Si ha cambiado a mitad de un paseo, o el paseo
+ * no cabe, lo da por acabado: un dibujo de otro ancho lo empezaría de cero.
+ */
+const mide = async (
+  $: EngineInterface, superficie: string, suyo: number, a: Animo,
+): Promise<Animo> => {
+  const sigue =
+    a.paseo === null ||
+    (topes.get(superficie) === suyo && Math.max(a.x, a.paseo.hasta) <= suyo)
+  topes.set(superficie, suyo)
+  // El paseo es uno para todas: tiene que caber en la más estrecha.
+  tope = Math.min(...topes.values())
+  if (sigue) {
+    return a
+  }
+  // Mientras se dibuja no se puede escribir el estado; en cuanto acabe, sí.
+  $.clock.after(0, () => void cambia($, () => ({})))
+  return detenida(a, await $.clock.now())
 }
 
 const aDormirLuego = ($: EngineInterface) => {
   siesta?.cancel()
-  siesta = $.clock.after(SUENO_MS, () => {
-    void cambia($, () => ({ dormida: true, gesto: null }))
-  })
+  siesta = $.clock.after(SUENO_MS, () => void seDuerme($))
 }
 
-const gesto = async ($: EngineInterface, que: Gesto, ms = GESTO_MS) => {
-  finGesto?.cancel()
-  await cambia($, () => ({ gesto: que, dormida: false }))
-  finGesto = $.clock.after(ms, () => void cambia($, () => ({ gesto: null })))
+/** Se duerme, salvo que esté trabajando o haya agentes en marcha: entonces, más tarde. */
+async function seDuerme($: EngineInterface) {
+  const antes = divisiones
+  const manda = (await read($, copias)).length > 0
+  // Puede dividirse justo ahora: por eso se mira otra vez al escribir, como en `camina`.
+  const puede = (a: Animo) => a.estado === 'calma' && divisiones === antes
+  const seDurmio = !manda && (await cambia($, () => ({ dormida: true, gesto: null }), puede))
+  if (!seDurmio) {
+    aDormirLuego($)
+  }
 }
 
-const camina = async ($: EngineInterface, destino: number) => {
-  finGesto?.cancel()
+const gesto = async (
+  $: EngineInterface,
+  que: Gesto,
+  ms = GESTO_MS,
+  si?: (a: Animo) => boolean,
+) => {
+  if (await cambia($, () => ({ gesto: que, dormida: false }), si)) {
+    finGesto?.cancel()
+    finGesto = $.clock.after(ms, () => void cambia($, () => ({ gesto: null })))
+  }
+}
+
+/** Echa a andar, salvo que esté trabajando o dividida; dice si lo hizo. */
+const camina = async (
+  $: EngineInterface,
+  destino: number,
+  si: (a: Animo) => boolean = () => true,
+): Promise<boolean> => {
+  const antes = divisiones
+  if ((await read($, copias)).length > 0) {
+    return false
+  }
+  // Puede dividirse tras leer las copias, y dentro del `update` no se leen otra vez.
+  const puede = (a: Animo) => a.estado === 'calma' && divisiones === antes && si(a)
   const desde = await $.clock.now()
   let ms = 0
-  await cambia($, a => {
+  const sale = await cambia($, a => {
+    // Sale de donde se la ve: si la vista encogió, `a.x` puede haber quedado fuera.
+    const x = Math.min(a.x, tope)
     // Pasos enteros: termina con los pies juntos, como la pose de pie.
-    const pasos = Math.floor(Math.abs(destino - a.x) / TRANCO)
+    const pasos = Math.floor(Math.abs(destino - x) / TRANCO)
     const tramo = pasos * TRANCO
-    ms = (tramo / AVANCE) * CUADRO_MS
+    ms = dura(tramo)
     return tramo === 0 ?
         {}
       : {
           gesto: { pose: 'camina', texto: '' },
-          paseo: { hasta: a.x + (destino > a.x ? tramo : -tramo), ms, desde },
-          volteada: destino > a.x,
+          x,
+          paseo: { hasta: x + (destino > x ? tramo : -tramo), ms, desde },
+          volteada: destino > x,
         }
-  })
-  finGesto = $.clock.after(ms, () => void cambia($, () => ({ gesto: null })))
+  }, puede)
+  if (sale) {
+    // Solo si salió: si no, el gesto que hubiera se quedaría sin quien lo acabe.
+    finGesto?.cancel()
+    finGesto = $.clock.after(ms, () => void cambia($, () => ({ gesto: null })))
+  }
+  return sale
 }
 
 /** Algo por su cuenta: pasear, sobre todo, o una ocurrencia. */
 const vive = async ($: EngineInterface) => {
   const a = await read($, animo)
-  const estaOcupada =
-    a.gesto !== null ||
-    a.dormida ||
-    a.escribe ||
-    a.estado === 'trabaja' ||
-    a.estado === 'espera'
   const puede = (await read($, seMueve)) && (await read($, vista)) !== 'oculta'
-  if (!estaOcupada && puede) {
-    const pasea = a.estado === 'piensa' || Math.random() < 0.6
-    if (pasea && tope >= 60) {
-      // Pensando da vueltas cortas; en calma cruza la barra.
-      const corto = a.estado === 'piensa'
-      const tramo = corto ? 60 + Math.random() * 60 : 80 + Math.random() * tope * 0.6
+  // Dividida no pasea: las copias salen de donde está, y ella las administra.
+  const sola = (await read($, copias)).length === 0
+  if (!sola && puede) {
+    const cual = Math.floor(Math.random() * OCURRENCIAS_AL_MANDO.length)
+    await gesto($, OCURRENCIAS_AL_MANDO[cual]!, 5_000, b => estaLibre(b) || estaAlMando(b))
+  } else if (estaLibre(a) && puede) {
+    if (Math.random() < 0.6 && tope >= 60) {
+      const tramo = 80 + Math.random() * tope * 0.6
       const sentido = a.x > tope / 2 ? -1 : 1
-      const hasta = Math.round(a.x + sentido * tramo)
-      await camina($, Math.min(tope, Math.max(0, hasta)))
-    } else if (a.estado === 'calma') {
+      const hasta = Math.round(Math.min(a.x, tope) + sentido * tramo)
+      await camina($, Math.min(tope, Math.max(0, hasta)), estaLibre)
+    } else {
       const cual = Math.floor(Math.random() * OCURRENCIAS.length)
-      await gesto($, OCURRENCIAS[cual]!, 5_000)
+      await gesto($, OCURRENCIAS[cual]!, 5_000, estaLibre)
     }
   }
   viveLuego($)
@@ -188,6 +348,67 @@ const vive = async ($: EngineInterface) => {
 function viveLuego($: EngineInterface) {
   vida?.cancel()
   vida = $.clock.after(8_000 + Math.random() * 9_000, () => void vive($))
+}
+
+/** Pone o quita el fondo morado, según quede o no algún motivo. */
+async function alDiaUltra($: EngineInterface) {
+  // Tras escribir da otra vuelta: el motivo puede haber cambiado entretanto.
+  for (let vuelta = 0; vuelta < 4; vuelta++) {
+    const { modo, palabra, flujos, prueba } = await read($, porUltra)
+    const toca =
+      modo || palabra || flujos > 0 || prueba ||
+      (await read($, copias)).some(c => c.esUltra && c.fase !== 'sale')
+    const esta = await read($, ultra)
+    if (toca) {
+      finUltra?.cancel()
+      finUltra = undefined
+    } else if (esta === 'sale') {
+      // Si se recargó a medio apagar, tampoco había quien lo acabara.
+      finUltra ??= $.clock.after(SALE_MS, () => void acabaUltra($))
+    }
+    if (toca === (esta === 'si')) {
+      return
+    }
+    await update($, ultra, u => (toca ? 'si' : u === 'si' ? 'sale' : u))
+  }
+}
+
+/** Ya se ha deshecho; y si entretanto volvió algún motivo, vuelve el fondo. */
+async function acabaUltra($: EngineInterface) {
+  finUltra = undefined
+  await update($, ultra, u => (u === 'sale' ? 'no' : u)).catch(() => {})
+  await apuntaUltra($)
+}
+
+/** Apunta un motivo del fondo. Si algo falla se queda sin fondo, no sin gatita. */
+const apuntaUltra = async (
+  $: EngineInterface, cambio: (p: PorUltra) => Partial<PorUltra> = () => ({}),
+) => {
+  try {
+    await update($, porUltra, p => {
+      const nuevo = { ...p, ...cambio(p) }
+      const igual = (Object.keys(nuevo) as (keyof PorUltra)[]).every(k => nuevo[k] === p[k])
+      return igual ? p : nuevo
+    })
+    await alDiaUltra($)
+  } catch {}
+}
+
+/** El ajuste `ultracode`, el único que mira; no dice nada de lo encendido con `/effort`. */
+const ajusteUltra = async ($: EngineInterface): Promise<boolean | undefined> => {
+  try {
+    return (await $.settings.read({ key: 'ultracode' })) === true
+  } catch {
+    return undefined
+  }
+}
+
+/** Solo cuenta si ha cambiado: si no, desharía lo que se diga con `/effort`. */
+const miraAjuste = async ($: EngineInterface) => {
+  const ajuste = await ajusteUltra($)
+  if (ajuste !== undefined) {
+    await apuntaUltra($, p => (p.ajuste === ajuste ? {} : { ajuste, modo: ajuste }))
+  }
 }
 
 /** Solo sabe que hubo una tecla: el texto de la barra no se lee. */
@@ -206,6 +427,215 @@ const tecla = async ($: EngineInterface) => {
       gesto: a.estado === 'calma' ? null : a.gesto,
     }))
     aDormirLuego($)
+    await miraAjuste($)
+  }
+}
+
+/** Con letreros no caben `n` copias, y más juntas se verían más. */
+const noCaben = (x: number, n: number, hasta = tope): boolean => {
+  const caben = (separacion: number) => sitios(Math.min(x, hasta), hasta, separacion).length
+  return Math.min(n, caben(SEPARACION)) > caben(ancha)
+}
+
+/** Los huecos, tan juntos como toque ahora. */
+const lugaresAhora = async ($: EngineInterface) =>
+  sitios(
+    Math.min((await read($, animo)).x, tope), tope,
+    (await read($, apretada)) ? SEPARACION : ancha,
+  )
+
+/** Al cabo de `ms` la copia ya está en su sitio. */
+const aterriza = ($: EngineInterface, id: string, ms: number) => {
+  relevos.get(id)?.cancel()
+  relevos.set(id, $.clock.after(ms, () => {
+    relevos.delete(id)
+    void update($, copias, todas =>
+      todas.map(c => (c.id === id && c.fase !== 'sale' ? { ...c, fase: 'aqui' } : c)),
+    )
+  }))
+}
+
+/** Quita los letreros y junta más a las copias. Las que aún venían salen otra vez. */
+const arrima = async ($: EngineInterface) => {
+  const ahora = await $.clock.now()
+  const lugares = sitios(Math.min((await read($, animo)).x, tope), tope)
+  await update($, copias, todas =>
+    todas.map((c): Copia => {
+      if (c.fase === 'sale') {
+        return c
+      }
+      if (c.fase !== 'llega') {
+        // La que salga de ella espera a que se pare.
+        return { ...c, fase: 'pasa', nace: ahora + DIVIDE_MS - ESCALON_MS }
+      }
+      const vecina = todas.find(
+        v => v.hueco === lugares[c.hueco]?.vecina && v.fase !== 'sale',
+      )
+      const nace = Math.max(ahora, c.nace)
+      return { ...c, origen: vecina?.hueco ?? -1, nace, retraso: Math.round(nace - ahora) }
+    }),
+  )
+  await update($, apretada, () => true)
+  for (const c of await read($, copias)) {
+    if (c.fase === 'llega' || c.fase === 'pasa') {
+      aterriza($, c.id, (c.fase === 'llega' ? c.retraso : 0) + DIVIDE_MS)
+    }
+  }
+}
+
+type Quehacer = Pick<Copia, 'esUltra' | 'tarea'> & Partial<Pick<Copia, 'hace' | 'detalle'>>
+
+/** Se divide: una copia más, que sale de su vecina o de la gatita. */
+const divide = async (
+  $: EngineInterface, id: string,
+  { esUltra, tarea, hace = 'Pensando', detalle = hace }: Quehacer,
+) => {
+  if ((await read($, copias)).some(c => c.id === id && c.fase !== 'sale')) {
+    return
+  }
+  if ((await read($, animo)).paseo !== null) {
+    finGesto?.cancel()
+    await cambia($, () => ({}))
+  }
+  const otrasActivas = (await read($, copias)).filter(c => c.fase !== 'sale').length
+  if (!(await read($, apretada)) && noCaben((await read($, animo)).x, otrasActivas + 1)) {
+    await arrima($)
+  }
+  const ahora = await $.clock.now()
+  const lugares = await lugaresAhora($)
+  let retraso = 0
+  await update($, copias, todas => {
+    const otras = todas.filter(c => c.id !== id)
+    let hueco = 0
+    while (otras.some(c => c.hueco === hueco)) {
+      hueco++
+    }
+    const vecina = otras.find(
+      c => c.hueco === lugares[hueco]?.vecina && c.fase !== 'sale',
+    )
+    const nace = Math.max(ahora, vecina ? vecina.nace + ESCALON_MS : ahora)
+    retraso = Math.round(nace - ahora)
+    const copia: Copia = {
+      id, esUltra, hueco, hace, detalle, tarea, pose: 'think', fase: 'llega',
+      origen: vecina?.hueco ?? -1, nace, retraso,
+    }
+    return [...otras, copia]
+  })
+  // Si echó a andar entretanto, se para; y si estaba a punto, ve que ya no está sola.
+  divisiones += 1
+  await cambia($, () => ({ dormida: false }))
+  aterriza($, id, retraso + DIVIDE_MS)
+  await apuntaUltra($)
+}
+
+/** El agente terminó: su copia vuelve a juntarse con la gatita. */
+const junta = async ($: EngineInterface, id: string) => {
+  const activas = (await read($, copias)).filter(c => c.fase !== 'sale')
+  if (!activas.some(c => c.id === id)) {
+    return
+  }
+  // Si fue al estrechar la ventana cuando dejaron de caber, el dibujo ya las juntó.
+  if (!(await read($, apretada)) && noCaben((await read($, animo)).x, activas.length)) {
+    await update($, apretada, () => true)
+  }
+  await update($, copias, todas =>
+    todas.map(c => (c.id === id ? { ...c, fase: 'sale', retraso: 0 } : c)),
+  )
+  relevos.get(id)?.cancel()
+  relevos.set(id, $.clock.after(DIVIDE_MS, () => void despide($, id)))
+  await apuntaUltra($)
+}
+
+/** Quita la copia ya junta y, si alguna no cabía, le da su hueco. */
+async function despide($: EngineInterface, id: string) {
+  relevos.delete(id)
+  ultimaPose.delete(id)
+  await update($, copias, todas => todas.filter(c => c.id !== id))
+  const quedan = await read($, copias)
+  if (quedan.length === 0) {
+    if (await read($, apretada)) {
+      await update($, apretada, () => false)
+    }
+    // Ha estado al mando hasta ahora: el sueño empieza a contar aquí.
+    aDormirLuego($)
+  }
+  const caben = (await lugaresAhora($)).length
+  const fuera = quedan.find(c => c.hueco >= caben && c.fase !== 'sale')
+  const libre = quedan.filter(c => c.hueco < caben).length < caben
+  if (fuera && libre) {
+    await update($, copias, todas => todas.filter(c => c.id !== fuera.id))
+    await divide($, fuera.id, fuera)
+  }
+}
+
+const juntaTodas = async ($: EngineInterface) => {
+  for (const { id } of await read($, copias)) {
+    if (!id.startsWith('demo-')) {
+      await junta($, id)
+    }
+  }
+}
+
+/** Un agente empieza un turno. Las tareas internas (compactar) no son agentes. */
+const empiezaAgente = async ($: EngineInterface, id: string) => {
+  enMarcha.add(id)
+  if (!lanzados.has(id)) {
+    const agente = (await $.agent.list()).find(a => a.id === id)
+    if (agente) {
+      lanzados.set(id, { esUltra: false, tarea: agente.description })
+    }
+  }
+  const lanzado = lanzados.get(id)
+  if (lanzado) {
+    await divide($, id, lanzado)
+  }
+}
+
+/** Cada copia hace lo que hace su agente, según la herramienta que usa. */
+const trabajaCopia = async ($: EngineInterface, id: string, herramienta: string) => {
+  const { pose, hace, texto: detalle } = tareaDe(herramienta)
+  const copia = (await read($, copias)).find(c => c.id === id)
+  const ahora = await $.clock.now()
+  const antes = ultimaPose.get(id)
+  const cambiaPose =
+    copia?.fase === 'aqui' && copia.pose !== pose &&
+    (antes === undefined || ahora - antes >= POSE_MS)
+  if (cambiaPose) {
+    ultimaPose.set(id, ahora)
+  }
+  // El letrero es ligero: ese no espera.
+  if (copia && (cambiaPose || copia.hace !== hace || copia.detalle !== detalle)) {
+    await update($, copias, todas =>
+      todas.map(c => (c.id === id ? { ...c, hace, detalle, pose: cambiaPose ? pose : c.pose } : c)),
+    )
+  }
+}
+
+const DEMO: readonly (readonly [tarea: string, ...herramientas: string[]])[] = [
+  ['Arreglar la pared', 'Read', 'Edit', 'Bash'],
+  ['Dibujar los letreros', 'Edit', 'Write', 'Read'],
+  ['Pedir refuerzos', 'Agent', 'Grep', 'Agent'],
+  ['Buscar documentación', 'WebSearch', 'WebFetch', 'Write'],
+  ['Pasar las pruebas', 'Bash', 'Read', 'Bash'],
+  ['Revisar los cambios', 'Grep', 'Read', 'Edit'],
+  ['Mirar el calendario', 'mcp__calendario', 'Write', 'mcp__calendario'],
+  ['Ordenar los sprites', 'Glob', 'Bash', 'Edit'],
+]
+
+/** Para verla dividirse sin gastar agentes: `/gatita divide 5`. */
+const demuestra = async ($: EngineInterface, cuantas: number) => {
+  demos.forEach(t => t.cancel())
+  demos = []
+  for (let i = 0; i < cuantas; i++) {
+    const id = `demo-${i}`
+    const [tarea, ...herramientas] = DEMO[i % DEMO.length]!
+    await divide($, id, { esUltra: true, tarea })
+    demos.push(
+      ...herramientas.map((h, k) =>
+        $.clock.after(2_700 + i * 200 + k * 2_600, () => void trabajaCopia($, id, h)),
+      ),
+      $.clock.after(DEMO_MS + (cuantas - i) * 250, () => void junta($, id)),
+    )
   }
 }
 
@@ -223,8 +653,8 @@ export const register: Register = on => {
     await $.command.register({
       name: 'gatita',
       description:
-        'La gatita: completa, asomada, oculta, quieta, animada, camina o mimo',
-      argumentHint: '[completa|asomada|oculta|quieta|animada|camina|mimo]',
+        'La gatita: completa, asomada, oculta, quieta, animada, camina, divide, ultra o mimo',
+      argumentHint: '[completa|asomada|oculta|quieta|animada|camina|divide 5|ultra|mimo]',
       immediate: true,
     })
     const guardados = await $.store.get('mimos')
@@ -236,10 +666,20 @@ export const register: Register = on => {
     )
     await update($, seMueve, () => animada !== false)
     await update($, animo, (a): Animo => ({ ...CALMA, x: a.x }))
+    await update($, copias, () => [])
+    await update($, apretada, () => false)
+    // También al recargarse: del modo se acuerda; de lo demás ya no hay quien avise.
+    await apuntaUltra($, () => ({ palabra: false, flujos: 0, prueba: false }))
+    await miraAjuste($)
     const hora = new Date(await $.clock.now()).getHours()
-    await gesto($, { pose: 'hug', texto: saludo(hora) })
+    await gesto($, { pose: 'hug', texto: saludo(hora), hace: '¡Hola!' })
     aDormirLuego($)
     viveLuego($)
+    for (const { id, status } of await $.agent.list()) {
+      if (status === 'running') {
+        await empiezaAgente($, id)
+      }
+    }
 
     return empezo
   })
@@ -253,8 +693,24 @@ export const register: Register = on => {
     return next(e)
   })
 
+  on('agent.spawn', async ($, e, next) => {
+    const empezado = await next(e)
+    if (empezado.deny === undefined && empezado.agentId !== undefined) {
+      const id = empezado.agentId
+      const lanzado = { esUltra: e.workflow !== undefined, tarea: e.description }
+      lanzados.set(id, lanzado)
+      if (enMarcha.has(id)) {
+        await divide($, id, lanzado)
+      }
+    }
+
+    return empezado
+  })
+
   on('turn.start', async ($, e, next) => {
-    if (e.agentId === undefined) {
+    if (e.agentId !== undefined) {
+      await empiezaAgente($, e.agentId)
+    } else {
       siesta?.cancel()
       finGesto?.cancel()
       enCurso = 0
@@ -265,22 +721,72 @@ export const register: Register = on => {
         escribe: false,
         dormida: false,
       }))
+      await miraAjuste($)
     }
 
     return next(e)
   })
 
+  // De cada nota que el motor mete en la conversación mira el tipo, nunca el contenido.
+  on('session.append', { door: 'attachment' }, async ($, e, next) => {
+    const nota = e.agentId === undefined ? e.message.name : undefined
+    if (nota === 'ultra_effort_enter' || nota === 'ultra_effort_exit') {
+      await apuntaUltra($, () => ({ modo: nota === 'ultra_effort_enter' }))
+    } else if (nota === 'workflow_keyword_request') {
+      await apuntaUltra($, () => ({ palabra: true }))
+    }
+
+    return next(e)
+  })
+
+  // Así cambia en el acto, sin esperar al próximo mensaje: manda lo que responde.
+  on('command.run', { command: 'effort' }, async ($, e, next) => {
+    const hecho = await next(e)
+    const dice = hecho.text ?? ''
+    const pide = dice === '' ? /^\s*ultracode(?:\s+(on|off))?\s*$/i.exec(e.args) : null
+    if (pide !== null || /\bUltracode (on|off)\b/.test(dice)) {
+      const modo = pide ? pide[1]?.toLowerCase() !== 'off' : /\bUltracode on\b/.test(dice)
+      await apuntaUltra($, () => ({ modo }))
+    }
+
+    return hecho
+  })
+
+  // Con /clear o /resume sigue el proceso, pero la sesión es otra.
+  on('session.end', { reason: ['clear', 'resume'] }, async ($, e, next) => {
+    const ajuste = (await ajusteUltra($)) ?? false
+    await apuntaUltra($, () => ({ ...SIN_ULTRA, ajuste, modo: ajuste }))
+    return next(e)
+  })
+
   on('tool.call', async ($, e, next) => {
     if (e.agentId !== undefined) {
+      void trabajaCopia($, e.agentId, String(e.tool))
       return next(e)
     }
     sosiego?.cancel()
     enCurso += 1
-    const { pose, texto } = tareaDe(String(e.tool))
-    await cambia($, () => ({ estado: 'trabaja', tarea: pose, detalle: texto }))
+    const tarea = tareaDe(String(e.tool))
+    const esFlujo = e.tool === 'Workflow'
+    if (esFlujo) {
+      await apuntaUltra($, p => ({ flujos: p.flujos + 1 }))
+    }
+    if (e.tool === 'Agent' || e.tool === 'Workflow') {
+      // Los llama y, si se queda esperándolos, los administra.
+      await cambia($, () => ({
+        estado: 'trabaja', tarea: AL_MANDO.pose, detalle: AL_MANDO.texto, hace: undefined,
+      }))
+      await gesto($, tarea, LLAMADA_MS)
+    } else {
+      const { pose, texto, hace } = tarea
+      await cambia($, () => ({ estado: 'trabaja', tarea: pose, detalle: texto, hace }))
+    }
     try {
       return await next(e)
     } finally {
+      if (esFlujo) {
+        await apuntaUltra($, p => ({ flujos: Math.max(0, p.flujos - 1) }))
+      }
       enCurso = Math.max(0, enCurso - 1)
       if (enCurso === 0) {
         sosiego?.cancel()
@@ -306,11 +812,22 @@ export const register: Register = on => {
         dormida: false,
       }))
     } else {
+      // Con un agente en marcha la sesión no queda libre: si lo está, no hay ninguno.
+      if (e.status === 'idle') {
+        enMarcha.clear()
+        await juntaTodas($)
+        await apuntaUltra($, () => ({ palabra: false, flujos: 0 }))
+      }
       const { estado } = await read($, animo)
       if (e.status === 'idle' && estado !== 'calma') {
         await cambia($, () => ({ estado: 'calma', detalle: '' }))
       } else if (e.status === 'busy' && estado === 'espera') {
-        await cambia($, () => ({ estado: 'piensa', detalle: '' }))
+        // Si el permiso era para un agente al que espera, sigue administrando.
+        await cambia($, a =>
+          enCurso > 0 && a.tarea === AL_MANDO.pose ?
+            { estado: 'trabaja', detalle: AL_MANDO.texto, hace: undefined }
+          : { estado: 'piensa', detalle: '' },
+        )
       }
     }
 
@@ -318,25 +835,35 @@ export const register: Register = on => {
   })
 
   on('turn.complete', async ($, e, next) => {
-    if (e.agentId === undefined) {
+    if (e.agentId !== undefined) {
+      enMarcha.delete(e.agentId)
+      await junta($, e.agentId)
+    } else {
       sosiego?.cancel()
       enCurso = 0
       await cambia($, () => ({ estado: 'calma', detalle: '' }))
       await gesto(
         $,
         e.reason === 'answer' ? { pose: 'heart', texto: '¡Listo!' }
-        : e.reason === 'aborted' ? { pose: 'shy', texto: '¡Ay! Ya paro' }
-        : { pose: 'shy', texto: 'Algo salió mal…' },
+        : e.reason === 'aborted' ? { pose: 'shy', texto: '¡Ay! Ya paro', hace: '¡Ya paro!' }
+        : { pose: 'shy', texto: 'Algo salió mal…', hace: 'Algo falló' },
       )
       aDormirLuego($)
       viveLuego($)
+      await apuntaUltra($, () => ({ palabra: false }))
     }
 
     return next(e)
   })
 
+  // Una superficie que ya no está no estrecha el paseo de las demás.
+  on('session.detach', ($, e, next) => {
+    topes.delete(e.surface)
+    return next(e)
+  })
+
   on('command.run', { command: 'gatita' }, async ($, e) => {
-    const orden = e.args.trim().toLowerCase()
+    const [orden = '', numero = ''] = e.args.trim().toLowerCase().split(/\s+/)
     const pon = async (v: Vista) => {
       await update($, vista, () => v)
       await $.store.set('vista', v)
@@ -355,10 +882,37 @@ export const register: Register = on => {
         await update($, seMueve, () => orden === 'animada')
         await $.store.set('seMueve', orden === 'animada')
         return { text: `Gatita ${orden}.` }
+      case 'divide': {
+        const n = Math.min(MAX_COPIAS, Math.max(1, Math.round(Number(numero)) || 4))
+        await demuestra($, n)
+        return { text: `Así se divide con ${n === 1 ? 'un agente' : `${n} agentes`} (es una demostración).` }
+      }
+      case 'ultra': {
+        if ((await read($, ultra)) !== 'si') {
+          await apuntaUltra($, () => ({ prueba: true }))
+          return { text: 'Fondo de ultracode puesto. Se quita con /gatita ultra.' }
+        }
+        await apuntaUltra($, () => ({ modo: false, palabra: false, prueba: false }))
+        return {
+          text:
+            (await read($, ultra)) === 'si' ?
+              'Hay un workflow en marcha: el fondo se quita cuando acabe.'
+            : 'Fondo de ultracode quitado.',
+        }
+      }
       case 'camina': {
-        const { x } = await read($, animo)
-        await camina($, x > tope / 2 ? 0 : tope)
-        return { text: 'La gatita sale de paseo.' }
+        if ((await read($, copias)).length > 0) {
+          return { text: 'Ahora está dividida: pasea cuando vuelva a ser una.' }
+        }
+        if (tope < TRANCO) {
+          return { text: 'Aquí no hay sitio para pasear.' }
+        }
+        // Desde donde va ahora: a mitad de un paseo, `x` es el sitio del que salió.
+        const x = donde(await read($, animo), await $.clock.now())
+        const sale = await camina($, x > tope / 2 ? 0 : tope)
+        return {
+          text: sale ? 'La gatita sale de paseo.' : 'Ahora está trabajando: pasea cuando termine.',
+        }
       }
       case 'mimo':
         await mima($)
@@ -373,7 +927,7 @@ export const register: Register = on => {
         }
       default:
         return {
-          text: 'Usa /gatita completa, asomada, oculta, quieta, animada, camina o mimo.',
+          text: 'Usa /gatita completa, asomada, oculta, quieta, animada, camina, divide, ultra o mimo.',
         }
     }
   })
@@ -386,23 +940,49 @@ export const register: Register = on => {
       return next(e)
     }
 
-    const a = await read($, animo)
+    const leido = await read($, animo)
     const cuantos = await read($, mimos)
     const mueve = await read($, seMueve)
-    const { pose, texto } = escena(a)
+    const todas = await read($, copias)
+    const activas = todas.filter(c => c.fase !== 'sale')
+    const conUltra = activas.some(c => c.esUltra)
+    const agentes =
+      activas.length === 0 ? ''
+      : `${conUltra ? 'Ultracode · ' : ''}${activas.length === 1 ? '1 agente' : `${activas.length} agentes`}`
+    const alCargo = `Administrando a ${activas.length === 1 ? 'un agente' : `${activas.length} agentes`}`
     const boton = `♥ Dar mimo · ${cuantos}`
 
     if (e.surface === 'terminal') {
       const { Box, Button, Raster, Text } = $.ui.resolve(e)
       const total = Math.min(300, e.props.bodyColumns - 24)
-      const cabe = e.props.maxRows >= CELDAS.filas + 1 && total >= CELDAS.columnas
-      tope = Math.max(0, total - CELDAS.columnas) * 3
+      const lineas = activas.length > 0 ? 2 : 1
+      const cabe = e.props.maxRows >= CELDAS.filas + lineas && total >= CELDAS.columnas
+      const suyo = Math.max(0, total - CELDAS.columnas) * 3
+      const a = await mide($, e.surface, suyo, leido)
+      const { pose, texto, hace = texto } = escena(a, activas.length > 0)
+      // Aquí no hay letreros a los que dejar sitio (lo que hacen va en una línea), pero
+      // si la app también está mirando, manda la suya.
+      if (topes.size === 1) {
+        ancha = SEPARACION
+      }
+      const lugares = sitios(Math.min(a.x, suyo), suyo)
       const cuadro = (ahora: number) =>
         celdas(
-          pose,
+          [
+            ...activas
+              .filter(c => c.hueco < lugares.length)
+              .sort((p, q) => q.hueco - p.hueco)
+              .map(c => ({
+                pose: c.pose,
+                columna: Math.round(lugares[c.hueco]!.x / 3),
+              })),
+            {
+              pose,
+              columna: Math.min(total - CELDAS.columnas, Math.round(donde(a, ahora) / 3)),
+            },
+          ],
           mueve ? paso >> 1 : 0,
           total,
-          Math.min(total - CELDAS.columnas, Math.round(donde(a, ahora) / 3)),
         )
 
       reloj?.cancel()
@@ -422,7 +1002,16 @@ export const register: Register = on => {
 
       return (
         <Box flexDirection="column">
-          {texto !== '' && <Text bold color="claude">{texto}</Text>}
+          {(texto !== '' || agentes !== '') && (
+            <Text bold color="claude">
+              {[agentes === '' ? texto : texto || hace, agentes].filter(t => t !== '').join(' · ')}
+            </Text>
+          )}
+          {activas.length > 0 && (
+            <Text dimColor wrap="truncate-end">
+              {activas.map(c => (c.tarea === '' ? c.hace : `${c.tarea}: ${c.hace}`)).join(' · ')}
+            </Text>
+          )}
           <Box alignItems="flex-end" gap={2}>
             {cabe && (
               <Raster
@@ -438,32 +1027,173 @@ export const register: Register = on => {
       )
     }
 
-    const { Box, Button, Svg } = $.ui.resolve(e)
+    const { Box, Button, Svg, Text } = $.ui.resolve(e)
     const escala = ESCALA[modo]
     // Una columna mide unos 7 px o más; el botón se queda con el extremo derecho.
     const cabe = Math.floor((e.props.bodyColumns * 7 - 150) / escala)
     // Múltiplo de 5, por lo mismo que ALTO.
     const ancho = Math.max(ANCHO + 4, cabe - (cabe % 5))
-    tope = ancho - ANCHO
+    const suyo = ancho - ANCHO
+    const a = await mide($, e.surface, suyo, leido)
+    const { pose, texto, hace = texto } = escena(a, activas.length > 0)
+    ancha = separada(modo)
 
+    const x = Math.min(a.x, suyo)
+    const tamano = {
+      width: Math.round(ancho * escala),
+      height: Math.round(ALTO[modo] * escala),
+    }
+    const juntas = (await read($, apretada)) || noCaben(x, activas.length, suyo)
+    const separacion = juntas ? SEPARACION : ancha
+    const lugares = sitios(x, suyo, separacion)
+    const xDe = (hueco: number) => lugares[hueco]?.x ?? x
+    const xAntes = (hueco: number) => sitios(x, suyo, ancha)[hueco]?.x ?? xDe(hueco)
+    // Las más lejanas, primero: al volver pasan por detrás de las cercanas.
+    const visibles = todas
+      .filter(c => c.hueco < lugares.length)
+      .sort((p, q) => q.hueco - p.hueco)
+    const dividida = todas.length > 0
+    const seDivide = mueve && visibles.some(c => c.fase === 'llega' && c.origen < 0)
+    const conLetreros = dividida && separacion === ancha
+    const puestas = visibles.filter(c => c.fase === 'aqui' || c.fase === 'pasa')
+    const letreros = [{ x, texto: hace }, ...puestas.map(c => ({ x: xDe(c.hueco), texto: c.hace }))]
+      .filter(l => conLetreros && l.texto !== '')
+    // Solo crecen el fondo y los letreros: los demás dibujos no se vuelven a cargar.
+    const crecida = { ...tamano, height: Math.round((ALTO[modo] + PIE[modo]) * escala) }
+    const fondo = {
+      // Celdas enteras: la última se ve.
+      ancho: Math.ceil(Math.max(tamano.width, e.props.bodyColumns * COLUMNA_ULTRA) / CELDA) * CELDA,
+      alto: (dividida ? crecida : tamano).height,
+    }
+    const zonas = dividida ?
+        enFranjas(
+          [
+            {
+              id: 'gatita', x, tarea: '',
+              detalle:
+                texto === AL_MANDO.texto && activas.length > 0 ? alCargo
+                : texto || hace || 'Descansando',
+            },
+            ...puestas.map(c => ({ ...c, x: xDe(c.hueco) })),
+          ],
+          separacion, ancho, escala,
+        )
+      : []
+    // Dividida, el globo taparía a la de al lado: lo que dice va en su letrero.
+    const dibujo = {
+      pose, encuadre: modo, ancho, x, volteada: a.volteada, seMueve: mueve,
+      texto: dividida ? '' : texto, corto: hace,
+      paseo: a.paseo ?? undefined,
+    }
+    // Si el globo no cabe, lo que dice va sobre el botón, en corto si entero no cabe ahí.
+    const sinGlobo = !dividida && !a.paseo && globo(dibujo) === null
+    const libre = e.props.bodyColumns * 7 - tamano.width - 8
+    const aparte = texto.length * LETRA_BOTON <= libre ? texto : hace
+    const morado = await read($, ultra)
+    // Sobre el morado no se lee el negro del tema claro.
+    const claro = morado === 'si' ? { color: '#F3ECFF' } : {}
+
+    // La caja del fondo está siempre, aunque vacía: al encenderse nada cambia de sitio. Las
+    // otras dos van `relative` para pintarse encima.
     return (
-      <Box alignItems="flex-end" justifyContent="space-between" gap="sm">
-        <Svg
-          source={svg({
-            pose,
-            texto,
-            encuadre: modo,
-            ancho,
-            x: Math.min(a.x, tope),
-            paseo: a.paseo ? { ...a.paseo, hasta: Math.min(a.paseo.hasta, tope) } : undefined,
-            volteada: a.volteada,
-            seMueve: mueve,
-          })}
-          alt={texto === '' ? ALT[pose] : `${ALT[pose]}: ${texto}`}
-          width={Math.round(ancho * escala)}
-          height={Math.round(ALTO[modo] * escala)}
-        />
-        <Button key="mimo" label={boton} onPress={() => mima($)} />
+      <Box position="relative" alignItems="flex-end" justifyContent="space-between" gap="sm">
+        <Box position="absolute" top={0} bottom={0} left={0} right={0} overflow="hidden">
+          {morado !== 'no' && (
+            // Más ancha que la banda, para que el dibujo no se encoja. Pegada a la derecha, que es
+            // por donde entra: lo que sobra se recorta por la izquierda.
+            <Box
+              position="absolute" bottom={0} right={0} width={e.props.bodyColumns * 2}
+              justifyContent="flex-end"
+            >
+              <Svg
+                source={svgUltra({ ...fondo, fase: morado, seMueve: mueve })}
+                alt="Fondo de ultracode"
+                width={fondo.ancho}
+                height={fondo.alto}
+              />
+            </Box>
+          )}
+        </Box>
+        <Box position="relative" flexShrink={0}>
+          {dividida && (
+            <Svg
+              source={svgFondo({ encuadre: modo, ancho, seMueve: mueve, conEstrellas: conUltra })}
+              alt={agentes}
+              {...crecida}
+            />
+          )}
+          {visibles.map(c => (
+            <Box key={`copia-${c.id}`} position="absolute" top={0} left={0}>
+              <Svg
+                source={svgCopia({
+                  pose: c.pose,
+                  encuadre: modo,
+                  ancho,
+                  x: xDe(c.hueco),
+                  origen:
+                    c.fase === 'sale' ? x
+                    : c.fase === 'pasa' ? xAntes(c.hueco)
+                    : xDe(c.origen),
+                  fase: c.fase,
+                  retraso: c.retraso,
+                  turno: c.hueco + 1,
+                  seMueve: mueve,
+                })}
+                alt={`Copia: ${ALT[c.pose]}`}
+                {...tamano}
+              />
+            </Box>
+          ))}
+          <Box key="gatita" {...(dividida ? { position: 'absolute', top: 0, left: 0 } : {})}>
+            <Svg
+              source={svg(dibujo)}
+              alt={texto === '' ? ALT[pose] : `${ALT[pose]}: ${texto}`}
+              {...tamano}
+            />
+          </Box>
+          {seDivide && (
+            <Box key="destello" position="absolute" top={0} left={0}>
+              <Svg source={svgDestello(dibujo)} alt="" {...tamano} />
+            </Box>
+          )}
+          {letreros.length > 0 && (
+            <Box key="letreros" position="absolute" top={0} left={0}>
+              <Svg
+                source={svgLetreros({ encuadre: modo, ancho, letreros })}
+                alt={`Letreros: ${letreros.map(l => l.texto).join(', ')}`}
+                {...crecida}
+              />
+            </Box>
+          )}
+          {zonas.length > 0 && (
+            <Box position="absolute" top={0} left={0} width="100%" height="100%">
+              {zonas.flatMap(z => [
+                <Box width={z.hueco} height="100%" flexShrink={0} />,
+                <Box key={`mira-${z.id}`} width={z.ancho} height="100%" flexShrink={0}>
+                  <Box
+                    position="absolute" top={0} {...(z.aLaDerecha ? { right: 0 } : { left: 0 })}
+                    width={z.tarjeta} flexDirection="column" paddingX={1}
+                    borderStyle="round" borderColor="#EF916B" backgroundColor="#FCEBD7"
+                    display="none" hover={{ display: 'flex' }}
+                  >
+                    {z.tarea !== '' && <Text weight="bold" color="#3D2B1F" maxLines={2}>{z.tarea}</Text>}
+                    <Text color="#3D2B1F" wrap="truncate-end">{z.detalle}</Text>
+                  </Box>
+                </Box>,
+              ])}
+            </Box>
+          )}
+        </Box>
+        <Box position="relative" flexDirection="column" alignItems="flex-end">
+          {dividida && texto !== '' && (!conLetreros || a.estado === 'espera') && (
+            <Text bold {...claro}>{texto}</Text>
+          )}
+          {agentes !== '' && (
+            <Text bold color={morado === 'si' ? '#FFB896' : 'claude'}>{agentes}</Text>
+          )}
+          {sinGlobo && texto !== '' && <Text bold wrap="truncate-end" {...claro}>{aparte}</Text>}
+          <Button key="mimo" label={boton} onPress={() => mima($)} />
+        </Box>
       </Box>
     )
   })
