@@ -311,18 +311,22 @@ const parpados = (ojos: readonly Ojo[]) =>
  * Cada cuadro avanza justo lo que retrocede el pie apoyado: así pisa y no patina.
  * Un paso (medio ciclo) son TRANCO píxeles, y ahí los pies vuelven a cruzarse.
  */
-export const AVANCE = 2
-/** Dos refrescos de una pantalla de 60 Hz: con otro número, unos cuadros duran más que otros. */
-export const CUADRO_MS = 33
+export const AVANCE = 3
+/**
+ * Veinte cuadros por segundo, como lo demás que va deprisa. Son tres refrescos de una pantalla
+ * de 60 Hz: con un número que no sea entero, unos cuadros duran más que otros.
+ */
+export const CUADRO_MS = 50
 const CUADROS = PERFIL.botes.length
 export const TRANCO = (CUADROS / 2) * AVANCE
 
 // Nadie echa a andar ni para de golpe: planta los dos pies, y el primer tranco y el
 // último van más despacio. Los picos caen entre dos refrescos, y no justo en uno,
-// donde un redondeo podría mover el cuerpo sin haber cambiado las piernas.
-const LENTO_MS = 50
+// donde un redondeo podría mover el cuerpo sin haber cambiado las piernas; y el paseo
+// entero dura milisegundos justos.
+const LENTO_MS = 66.7
 const ARRANCA_MS = 92.3
-const PLANTA_MS = 107.7
+const PLANTA_MS = 107
 
 /** Lo que tarda el paseo de `px` píxeles, que son trancos enteros, y cuándo cambia de ritmo. */
 const ritmo = (px: number) => {
@@ -744,8 +748,8 @@ const siluetaEn = (pose: Pose, encuadre: Encuadre, x: number, volteada = false) 
   return `<g transform="translate(${x + margen} ${y})"><g${voltea}>${silueta(pose)}</g></g>`
 }
 
-const CUADRO_DIVIDE = 40
-const CUADROS_DIVIDE = 16
+const CUADRO_DIVIDE = CUADRO_MS
+const CUADROS_DIVIDE = 13
 /** Lo que tarda en desprenderse una copia, y en volver a juntarse. */
 export const DIVIDE_MS = CUADRO_DIVIDE * CUADROS_DIVIDE
 

@@ -55,13 +55,13 @@ export type Copia = {
   retraso: number
 }
 
-/** El fondo morado de ultracode: apagado, encendido o apagándose. */
+/** La línea morada de ultracode: apagada, encendida o apagándose. */
 export type Ultra = 'no' | 'si' | 'sale'
 
-/** Por qué está puesto el fondo; también lo ponen las copias de un workflow. */
+/** Por qué está puesta la línea; también la ponen las copias de un workflow. */
 export type PorUltra = {
-  /** Lo último que se vio en el ajuste `ultracode`. */
-  ajuste: boolean
+  /** Lo último que se vio en el ajuste `ultracode`; `null`, sin poner. */
+  ajuste: boolean | null
   /** El modo está encendido en la sesión. */
   modo: boolean
   /** El turno en curso lleva la palabra clave. */

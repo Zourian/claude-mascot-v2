@@ -2,7 +2,7 @@
 
 La gatita del widget «Gatita pixel», viva encima de la barra de prompts de Claude Code.
 Usa los sprites del widget. Las poses de la laptop y de la tabla están compuestas con piezas de
-esos mismos, y la caminata de perfil (32 cuadros) está adaptada de una lámina de referencia al
+esos mismos, y la caminata de perfil (20 cuadros) está adaptada de una lámina de referencia al
 mismo píxel y paleta.
 
 - En los ratos libres pasea por la banda y hace cosas por su cuenta; tras cinco minutos sin
@@ -19,32 +19,33 @@ mismo píxel y paleta.
   juntan más y se quitan los letreros. Al pasar el ratón por una sale su tarea y lo que hace.
 - El botón de la derecha le da un mimo y lleva la cuenta.
 - `/gatita` la esconde o la devuelve. También: `completa`, `asomada`, `quieta`, `animada`,
-  `camina`, `mimo`, `divide 5` para verla dividirse sin lanzar agentes, y `ultra` para el fondo
-  morado.
+  `camina`, `mimo`, `divide 5` para verla dividirse sin lanzar agentes, y `ultra` para ver la
+  línea de ultracode.
 
-## El fondo morado
+## La línea de ultracode
 
-En la app, detrás de la gatita se pone un fondo morado mientras ultracode está encendido o en uso:
+En la app, una línea morada de píxeles recorre el contorno de la banda, por detrás de la gatita,
+mientras ultracode está encendido o en uso:
 
 - con el modo ultracode encendido en la sesión, hasta que se apaga;
 - con la palabra «ultracode» en un mensaje, hasta que acaba ese turno;
 - mientras Claude usa la herramienta `Workflow` o trabajan los agentes de un workflow (también en
   la demostración de `divide`).
 
-`/gatita ultra` lo pone sin usar ultracode, y lo quita. Si se quedara puesto por error, lo quita
-igual; mientras trabajan los agentes de un workflow, no. Con `quieta` no se mueve.
+`/gatita ultra` la enseña doce segundos sin usar ultracode. Si está puesta la quita, salvo que
+trabajen los agentes de un workflow. Con `quieta` no se mueve.
 
 Para saberlo mira cuatro cosas, y ninguna sale de aquí:
 
 - El tipo de cada nota que Claude Code añade a la conversación por su cuenta, y si es de un agente.
   Le importan tres: `ultra_effort_enter`, `ultra_effort_exit` y `workflow_keyword_request`. Esas
   notas llegan con su contenido, que no lee ni guarda.
-- El ajuste `ultracode`: al arrancar, al empezar un turno, al ponerte a escribir y al cambiar de
-  sesión. De los demás ajustes no usa ninguno.
+- El ajuste `ultracode`: al arrancar, al empezar un turno, al ponerte a escribir, al cambiar de
+  sesión y cada vez que la app relee los ajustes. De los demás ajustes no usa ninguno.
 - Lo que responde `/effort` y, si no responde nada, lo que se le pidió.
 - Que empieza y acaba la herramienta `Workflow`, y qué agentes son de un workflow.
 
-Si el modo se enciende o se apaga por otro camino, el fondo cambia con el siguiente mensaje.
+Si el modo se enciende o se apaga por otro camino, la línea cambia con el siguiente mensaje.
 
 ## Lo que sabe
 

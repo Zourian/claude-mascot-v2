@@ -1,7 +1,7 @@
 // El paso por dentro: se proyecta el SVG cuadro a cuadro y se mira dónde pisa.
 import { expect, test } from 'claude-code/testing'
 
-import { ALTO, ANCHO, AVANCE, dura, pixeles, recorrido, svg, TRANCO } from '../hooks/dibujo'
+import { ALTO, ANCHO, AVANCE, CUADRO_MS, dura, pixeles, recorrido, svg, TRANCO } from '../hooks/dibujo'
 import type { Encuadre } from '../hooks/dibujo'
 import { RATO } from './ayuda'
 import { proyecta } from './pelicula'
@@ -137,11 +137,11 @@ test('el ciclo se cierra sin dar un salto', RATO, () => {
       new Set([...ve(t, clase).values()].map(([x, y]) => `${x - recorrido(px, t)},${y}`)))
     expect([parte, siluetas[0]!.size > 0, salta(siluetas[0]!, siluetas[ciclo]!)]).toEqual([parte, true, 0])
     const saltos = siluetas.slice(1).map((s, i) => salta(siluetas[i]!, s))
-    // Al empezar otra vuelta nada se mueve más que en medio de ella, que es poco.
+    // Al empezar otra vuelta nada se mueve más que en medio de ella, que es poco: 6 px cada 33 ms.
     const cierre = (i: number) => (i + 2) % (ciclo / 2) < 2
     const enMedio = Math.max(...saltos.filter((_, i) => !cierre(i)))
     const alCerrar = Math.max(...saltos.filter((_, i) => cierre(i)))
-    expect([parte, enMedio <= 6, alCerrar <= enMedio]).toEqual([parte, true, true])
+    expect([parte, enMedio <= (6 * CUADRO_MS) / 33, alCerrar <= enMedio]).toEqual([parte, true, true])
   }
 })
 

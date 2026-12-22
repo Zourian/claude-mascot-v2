@@ -80,7 +80,8 @@ export const usa1 = ($: any, agentId: string, tool: string) =>
 
 /** Los letreros a la vista, y la tarjeta que sale al pasar el ratón por cada una. */
 export const letreros = async (ui: any) => {
-  const dibujos: any[] = await ui.findAll({ type: 'Svg' })
+  // La línea de ultracode sobresale, así que no cuenta.
+  const dibujos = ((await ui.findAll({ type: 'Svg' })) as any[]).filter(d => d.props.alt !== 'Ultracode')
   const capa = dibujos.find(d => d.props.alt.startsWith('Letreros'))
   const cajas: any[] = await ui.findAll({ type: 'Box' })
   return {

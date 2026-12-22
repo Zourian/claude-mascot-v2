@@ -1,12 +1,13 @@
 import { expect, mock, test } from 'claude-code/testing'
 
+import { register } from '../hooks/register'
 import { SALE_MS, svgUltra } from '../hooks/ultra'
 import {
   acaba1, BANDA, conAncho, cuenta, empieza, empieza1, gatita, lanza, monta, motor, RATO,
   SUPERFICIES, tecla,
 } from './ayuda'
 
-const ALT = 'Fondo de ultracode'
+const ALT = 'Ultracode'
 const pide = async ($: any, args = 'ultra'): Promise<string> =>
   (await $.command.run({ command: 'gatita', args })).text
 const turno = ($: any) => $.turn.start({ text: 'hola', turnId: 't1' })
@@ -157,7 +158,30 @@ test('se enciende con el ajuste, al arrancar o al cambiarlo', RATO, async ($, on
   await acaba($)
   await turno($)
   await seApaga()
+  // Apagarlo quita también la muestra.
+  await pide($)
+  ajuste = false
+  await turno($)
+  await seApaga()
   await ui.unmount()
+})
+
+// El kit no sabe releer los ajustes como el motor, así que el gancho se prueba suelto.
+test('cuando la app relee los ajustes los mira, y si los lee otro plugin no', async () => {
+  let gancho: any
+  register(((evento: string, ...resto: any[]) => {
+    gancho = evento === 'settings.read' ? resto.at(-1) : gancho
+  }) as any, {} as any)
+  const esperas: number[] = []
+  const $ = { clock: { after: (ms: number) => (esperas.push(ms), { cancel: () => {} }) } }
+  const ajustes = { theme: 'dark' }
+  const lee = (e: object, plugin: string) =>
+    gancho($, { layers: [], ...e }, Object.assign(async () => ajustes, { origin: { plugin } }))
+  expect(await lee({ source: 'policy' }, 'engine')).toBe(ajustes)
+  expect(await lee({}, 'otro')).toBe(ajustes)
+  expect(esperas).toEqual([])
+  expect(await lee({}, 'engine')).toBe(ajustes)
+  expect(esperas).toHaveLength(1)
 })
 
 test('/effort lo cambia en el acto, según lo que responda', RATO, async ($, on) => {
@@ -242,14 +266,19 @@ test('si vuelve a medio apagarse, se queda encendido', RATO, async ($, on) => {
   await ui.unmount()
 })
 
-test('/gatita ultra lo pone y lo quita, también si se quedó puesto', RATO, async ($, on) => {
+test('/gatita ultra la enseña un rato, y la quita si se quedó puesta', RATO, async ($, on) => {
   const { reloj, ui, hay, seApaga } = await prepara($, on)
-  expect(await pide($)).toMatch(/puesto/)
+  await pide($)
+  await reloj.advance(11_000)
   expect(await hay()).toBe(true)
-  expect(await pide($)).toMatch(/quitado/)
+  await reloj.advance(1_100)
+  await seApaga()
+  expect(await pide($)).toMatch(/muestra/)
+  expect(await hay()).toBe(true)
+  expect(await pide($)).toMatch(/quitada/)
   await seApaga()
   await mete($, 'ultra_effort_enter')
-  expect(await pide($)).toMatch(/quitado/)
+  expect(await pide($)).toMatch(/quitada/)
   await seApaga()
   // La demostración también lo pone, y no se quita a medias.
   await pide($, 'divide 2')
@@ -289,7 +318,7 @@ test('al recargarse recuerda el modo; en otra sesión, no', RATO, async ($, on) 
   await ui.unmount()
 })
 
-test('el fondo cubre la banda, detrás de todo, y sin mover ni recargar nada', RATO, async ($, on) => {
+test('la línea va detrás de todo, por fuera, y sin mover ni recargar nada', RATO, async ($, on) => {
   const spawn = lanza($, on)
   const { reloj, ui } = await prepara($, on)
   await pide($, 'quieta')
@@ -297,13 +326,7 @@ test('el fondo cubre la banda, detrás de todo, y sin mover ni recargar nada', R
   const mira = async () => {
     const dibujos: any[] = (await ui.findAll({ type: 'Svg' })).map((d: any) => d.props)
     const cajas: any[] = (await ui.findAll({ type: 'Box' })).map((c: any) => c.props)
-    const [raiz, capa, ...resto] = cajas
-    return {
-      dibujos, raiz, capa,
-      // La que envuelve al dibujo del fondo solo está con él.
-      resto: resto.filter(c => c.width !== BANDA.props.bodyColumns * 2),
-      otros: dibujos.filter(d => d.alt !== ALT),
-    }
+    return { dibujos, cajas, otros: dibujos.filter(d => d.alt !== ALT) }
   }
   for (const agentes of [0, 2]) {
     for (let i = 1; i <= agentes; i++) {
@@ -316,13 +339,17 @@ test('el fondo cubre la banda, detrás de todo, y sin mover ni recargar nada', R
     const con = await mira()
     expect(con.dibujos[0].alt).toBe(ALT)
     expect(con.otros).toEqual(sin.otros)
-    expect([con.raiz, con.capa, con.resto]).toEqual([sin.raiz, sin.capa, sin.resto])
-    expect(con.capa).toMatchObject({ position: 'absolute', left: 0, right: 0, overflow: 'hidden' })
-    // Tan alto como lo más alto, que dividida son los letreros.
-    expect(con.dibujos[0].height).toBe(Math.max(...sin.otros.map(d => d.height)))
-    expect(con.dibujos[0].width >= Math.max(...sin.otros.map(d => d.width))).toBe(true)
+    expect(con.cajas).toEqual(sin.cajas)
+    // La app solo pinta por orden lo flotante: si lo demás no flotara, la línea lo taparía.
+    const [raiz, capa, contenido] = con.cajas
+    expect(raiz.position).toBeUndefined()
+    expect(capa).toMatchObject({ position: 'absolute', left: -1, right: -1, top: -0.4, bottom: -0.4 })
+    expect(contenido).toMatchObject({ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 })
+    // El hueco es quien da el alto a la banda, y la línea sobresale 8 px por arriba y por abajo.
+    const alto = Math.max(...con.otros.slice(0, -1).map(d => d.height))
+    expect(con.otros.at(-1)).toMatchObject({ width: 1, height: alto })
+    expect(con.dibujos[0].height).toBe(alto + 16)
     await pide($)
-    expect((await mira()).otros).toEqual(sin.otros)
     await reloj.advance(SALE_MS + 50)
     expect(await mira()).toEqual(sin)
   }
@@ -333,19 +360,20 @@ test('no vuelve a empezar cuando cambia otra cosa, y quieta no se mueve', RATO, 
   on('tool.call', () => ({ result: {} }) as any)
   const { reloj, ui } = await prepara($, on)
   await pide($)
-  const { source, width: ancho, height: alto } = await fondo(ui)
-  expect(source).toBe(svgUltra({ ancho, alto, fase: 'si', seMueve: true }))
+  const { source } = await fondo(ui)
+  expect(source).toBe(svgUltra({ fase: 'si', seMueve: true }))
   await turno($)
   await $.tool.call({ tool: 'Bash', command: 'ls' } as any)
   await ui.press({ key: 'mimo' })
   expect((await fondo(ui)).source).toBe(source)
   await acaba($)
-  await reloj.advance(10_000)
+  await reloj.advance(5_000)
+  await ui.redraw(conAncho(60))
   expect((await fondo(ui)).source).toBe(source)
   await pide($, 'quieta')
-  expect((await fondo(ui)).source).toBe(svgUltra({ ancho, alto, fase: 'si', seMueve: false }))
+  expect((await fondo(ui)).source).toBe(svgUltra({ fase: 'si', seMueve: false }))
   await pide($)
-  expect((await fondo(ui)).source).toBe(svgUltra({ ancho, alto, fase: 'sale', seMueve: false }))
+  expect((await fondo(ui)).source).toBe(svgUltra({ fase: 'sale', seMueve: false }))
   await ui.unmount()
 })
 
@@ -354,10 +382,8 @@ test('en cada vista y superficie: solo donde se dibuja la gatita', RATO, async (
   await pide($)
   const { height } = await fondo(ui)
   await pide($, 'asomada')
-  expect((await fondo(ui)).height).toBe((await gatita(ui) as any).height)
+  expect((await fondo(ui)).height).toBe((await gatita(ui) as any).height + 16)
   expect((await fondo(ui)).height).not.toBe(height)
-  await ui.redraw(conAncho(40))
-  expect((await fondo(ui)).width >= (await gatita(ui) as any).width).toBe(true)
   await pide($, 'oculta')
   expect(await hay()).toBe(false)
   await pide($, 'completa')
@@ -370,25 +396,6 @@ test('en cada vista y superficie: solo donde se dibuja la gatita', RATO, async (
     }
     await otra.unmount()
   }
-})
-
-test('sobre el morado, los textos van claros', RATO, async ($, on) => {
-  const spawn = lanza($, on)
-  const { reloj, ui } = await prepara($, on)
-  await pide($, 'divide 8')
-  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
-  const colores = async () =>
-    ((await ui.findAll({ type: 'Text' })) as any[])
-      .filter(t => t.props.bold).map(t => [t.text, t.props.color])
-  expect(await colores()).toEqual([
-    ['¿Me das permiso?', '#F3ECFF'], ['Ultracode · 8 agentes', '#FFB896'],
-  ])
-  await $.session.state({ status: 'busy' })
-  await reloj.advance(15_000)
-  await spawn()
-  await empieza1($, 'a1')
-  expect(await colores()).toEqual([['1 agente', 'claude']])
-  await ui.unmount()
 })
 
 test('si no se puede saber, la gatita sigue igual', RATO, async ($, on) => {

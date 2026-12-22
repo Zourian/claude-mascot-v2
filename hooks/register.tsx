@@ -6,7 +6,7 @@ import {
   ALTO, ANCHO, CELDAS, DIVIDE_MS, ESCALA, MAX_COPIAS, PIE, SEPARACION, TRANCO,
   celdas, dura, globo, recorrido, separada, sitios, svg, svgCopia, svgDestello, svgFondo, svgLetreros,
 } from './dibujo'
-import { CELDA, SALE_MS, svgUltra } from './ultra'
+import { SALE_MS, svgUltra } from './ultra'
 
 const CALMA: Animo = {
   estado: 'calma',
@@ -29,10 +29,10 @@ const copias = atom({ plugin: 'mascot-v2', key: 'copias' } as const, [] as Copia
 const apretada = atom({ plugin: 'mascot-v2', key: 'apretada' } as const, false)
 const ultra = atom({ plugin: 'mascot-v2', key: 'ultra' } as const, 'no')
 const SIN_ULTRA: PorUltra = {
-  ajuste: false, modo: false, palabra: false, flujos: 0, prueba: false,
+  ajuste: null, modo: false, palabra: false, flujos: 0, prueba: false,
 }
 const porUltra = atom({ plugin: 'mascot-v2', key: 'porUltra' } as const, SIN_ULTRA, {
-  shape: 'porUltra-1',
+  shape: 'porUltra-2',
 })
 const mimos = atom({ plugin: 'mascot-v2', key: 'mimos' } as const, 0)
 const vista = atom({ plugin: 'mascot-v2', key: 'vista' } as const, 'completa')
@@ -50,8 +50,14 @@ const ESCALON_MS = 220
 // Una copia no cambia de pose más a menudo: cada cambio es un dibujo que enviar.
 const POSE_MS = 2_500
 const DEMO_MS = 9_000
-// De ancho, el fondo va sobrado: cuánto mide una columna no se sabe, y lo que sobre se recorta.
-const COLUMNA_ULTRA = 10
+// Lo que dura la muestra de `/gatita ultra`.
+const MUESTRA_MS = 12_000
+// La línea de ultracode va por fuera de la banda, sin tocar a la gatita ni el botón: lo que se
+// sale por cada lado, en columnas y en filas (de 20 px), y lo que crece por eso de alto.
+const FUERA = { columnas: 1, filas: 0.4, alto: 16 }
+// La app encoge el dibujo a lo que mida la banda.
+const DE_SOBRA = 4_096
+const HUECO = '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'
 // Lo que tarda en llamar a un agente antes de ponerse a administrar.
 const LLAMADA_MS = 3_000
 // Lo que ocupa una letra en la columna del botón, tirando a mucho: la fuente es de la app.
@@ -191,6 +197,8 @@ const relevos = new Map<string, Timer>()
 const ultimaPose = new Map<string, number>()
 let demos: Timer[] = []
 let finUltra: Timer | undefined
+let finMuestra: Timer | undefined
+let repasoAjuste: Timer | undefined
 
 /** Dónde va en este instante, a media caminata incluida. */
 const donde = (a: Animo, ahora: number): number => {
@@ -350,7 +358,7 @@ function viveLuego($: EngineInterface) {
   vida = $.clock.after(8_000 + Math.random() * 9_000, () => void vive($))
 }
 
-/** Pone o quita el fondo morado, según quede o no algún motivo. */
+/** Pone o quita la línea morada, según quede o no algún motivo. */
 async function alDiaUltra($: EngineInterface) {
   // Tras escribir da otra vuelta: el motivo puede haber cambiado entretanto.
   for (let vuelta = 0; vuelta < 4; vuelta++) {
@@ -373,14 +381,14 @@ async function alDiaUltra($: EngineInterface) {
   }
 }
 
-/** Ya se ha deshecho; y si entretanto volvió algún motivo, vuelve el fondo. */
+/** Ya se ha deshecho; y si entretanto volvió algún motivo, vuelve la línea. */
 async function acabaUltra($: EngineInterface) {
   finUltra = undefined
   await update($, ultra, u => (u === 'sale' ? 'no' : u)).catch(() => {})
   await apuntaUltra($)
 }
 
-/** Apunta un motivo del fondo. Si algo falla se queda sin fondo, no sin gatita. */
+/** Apunta un motivo de la línea. Si algo falla se queda sin ella, no sin gatita. */
 const apuntaUltra = async (
   $: EngineInterface, cambio: (p: PorUltra) => Partial<PorUltra> = () => ({}),
 ) => {
@@ -394,20 +402,29 @@ const apuntaUltra = async (
   } catch {}
 }
 
-/** El ajuste `ultracode`, el único que mira; no dice nada de lo encendido con `/effort`. */
-const ajusteUltra = async ($: EngineInterface): Promise<boolean | undefined> => {
+/** El ajuste `ultracode`, el único que mira: `null` si no está puesto. */
+const ajusteUltra = async ($: EngineInterface): Promise<boolean | null | undefined> => {
   try {
-    return (await $.settings.read({ key: 'ultracode' })) === true
+    const ajuste = await $.settings.read({ key: 'ultracode' })
+    return typeof ajuste === 'boolean' ? ajuste : null
   } catch {
     return undefined
   }
 }
 
-/** Solo cuenta si ha cambiado: si no, desharía lo que se diga con `/effort`. */
-const miraAjuste = async ($: EngineInterface) => {
+/**
+ * Solo cuenta si ha cambiado: si no, desharía lo que se diga con `/effort`, que no lo toca. Y
+ * por eso mismo, si la app avisa y está apagado, se apaga aunque ya lo estuviera.
+ */
+const miraAjuste = async ($: EngineInterface, avisa = false) => {
   const ajuste = await ajusteUltra($)
   if (ajuste !== undefined) {
-    await apuntaUltra($, p => (p.ajuste === ajuste ? {} : { ajuste, modo: ajuste }))
+    await apuntaUltra($, p => {
+      if (p.ajuste === ajuste && !(avisa && ajuste === false)) {
+        return {}
+      }
+      return ajuste ? { ajuste, modo: true } : { ajuste, modo: false, prueba: false }
+    })
   }
 }
 
@@ -727,6 +744,17 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // Al encender o apagar ultracode la app relee los ajustes: se mira justo después, que en el
+  // momento aún trae los de antes. Si quien lee es otro plugin no cuenta: se avisarían sin fin.
+  on('settings.read', async ($, e, next) => {
+    const ajustes = await next(e)
+    if (e.source === undefined && next.origin.plugin === 'engine') {
+      repasoAjuste?.cancel()
+      repasoAjuste = $.clock.after(50, () => void miraAjuste($, true))
+    }
+    return ajustes
+  })
+
   // De cada nota que el motor mete en la conversación mira el tipo, nunca el contenido.
   on('session.append', { door: 'attachment' }, async ($, e, next) => {
     const nota = e.agentId === undefined ? e.message.name : undefined
@@ -754,8 +782,8 @@ export const register: Register = on => {
 
   // Con /clear o /resume sigue el proceso, pero la sesión es otra.
   on('session.end', { reason: ['clear', 'resume'] }, async ($, e, next) => {
-    const ajuste = (await ajusteUltra($)) ?? false
-    await apuntaUltra($, () => ({ ...SIN_ULTRA, ajuste, modo: ajuste }))
+    const ajuste = (await ajusteUltra($)) ?? null
+    await apuntaUltra($, () => ({ ...SIN_ULTRA, ajuste, modo: ajuste === true }))
     return next(e)
   })
 
@@ -888,16 +916,18 @@ export const register: Register = on => {
         return { text: `Así se divide con ${n === 1 ? 'un agente' : `${n} agentes`} (es una demostración).` }
       }
       case 'ultra': {
+        finMuestra?.cancel()
         if ((await read($, ultra)) !== 'si') {
           await apuntaUltra($, () => ({ prueba: true }))
-          return { text: 'Fondo de ultracode puesto. Se quita con /gatita ultra.' }
+          finMuestra = $.clock.after(MUESTRA_MS, () => void apuntaUltra($, () => ({ prueba: false })))
+          return { text: 'Así se ve la línea de ultracode (es una muestra, se quita sola).' }
         }
         await apuntaUltra($, () => ({ modo: false, palabra: false, prueba: false }))
         return {
           text:
             (await read($, ultra)) === 'si' ?
-              'Hay un workflow en marcha: el fondo se quita cuando acabe.'
-            : 'Fondo de ultracode quitado.',
+              'Hay un workflow en marcha: la línea se quita cuando acabe.'
+            : 'Línea de ultracode quitada.',
         }
       }
       case 'camina': {
@@ -1058,13 +1088,9 @@ export const register: Register = on => {
     const puestas = visibles.filter(c => c.fase === 'aqui' || c.fase === 'pasa')
     const letreros = [{ x, texto: hace }, ...puestas.map(c => ({ x: xDe(c.hueco), texto: c.hace }))]
       .filter(l => conLetreros && l.texto !== '')
-    // Solo crecen el fondo y los letreros: los demás dibujos no se vuelven a cargar.
+    // Solo crecen las estrellas y los letreros: los demás dibujos no se vuelven a cargar.
     const crecida = { ...tamano, height: Math.round((ALTO[modo] + PIE[modo]) * escala) }
-    const fondo = {
-      // Celdas enteras: la última se ve.
-      ancho: Math.ceil(Math.max(tamano.width, e.props.bodyColumns * COLUMNA_ULTRA) / CELDA) * CELDA,
-      alto: (dividida ? crecida : tamano).height,
-    }
+    const alto = (dividida ? crecida : tamano).height
     const zonas = dividida ?
         enFranjas(
           [
@@ -1090,110 +1116,108 @@ export const register: Register = on => {
     const libre = e.props.bodyColumns * 7 - tamano.width - 8
     const aparte = texto.length * LETRA_BOTON <= libre ? texto : hace
     const morado = await read($, ultra)
-    // Sobre el morado no se lee el negro del tema claro.
-    const claro = morado === 'si' ? { color: '#F3ECFF' } : {}
 
-    // La caja del fondo está siempre, aunque vacía: al encenderse nada cambia de sitio. Las
-    // otras dos van `relative` para pintarse encima.
+    // Lo flotante se pinta encima de lo demás, en orden. La línea va primero y todo lo otro flota
+    // después: así ni tapa a la gatita ni se queda con los clics. El alto lo pone un hueco vacío.
     return (
-      <Box position="relative" alignItems="flex-end" justifyContent="space-between" gap="sm">
-        <Box position="absolute" top={0} bottom={0} left={0} right={0} overflow="hidden">
+      <Box width="100%">
+        <Box
+          position="absolute" top={-FUERA.filas} bottom={-FUERA.filas}
+          left={-FUERA.columnas} right={-FUERA.columnas}
+        >
           {morado !== 'no' && (
-            // Más ancha que la banda, para que el dibujo no se encoja. Pegada a la derecha, que es
-            // por donde entra: lo que sobra se recorta por la izquierda.
-            <Box
-              position="absolute" bottom={0} right={0} width={e.props.bodyColumns * 2}
-              justifyContent="flex-end"
-            >
-              <Svg
-                source={svgUltra({ ...fondo, fase: morado, seMueve: mueve })}
-                alt="Fondo de ultracode"
-                width={fondo.ancho}
-                height={fondo.alto}
-              />
-            </Box>
-          )}
-        </Box>
-        <Box position="relative" flexShrink={0}>
-          {dividida && (
             <Svg
-              source={svgFondo({ encuadre: modo, ancho, seMueve: mueve, conEstrellas: conUltra })}
-              alt={agentes}
-              {...crecida}
+              source={svgUltra({ fase: morado, seMueve: mueve })}
+              alt="Ultracode"
+              width={DE_SOBRA}
+              height={alto + FUERA.alto}
             />
           )}
-          {visibles.map(c => (
-            <Box key={`copia-${c.id}`} position="absolute" top={0} left={0}>
+        </Box>
+        <Box
+          position="absolute" top={0} bottom={0} left={0} right={0}
+          alignItems="flex-end" justifyContent="space-between" gap="sm"
+        >
+          <Box flexShrink={0}>
+            {dividida && (
               <Svg
-                source={svgCopia({
-                  pose: c.pose,
-                  encuadre: modo,
-                  ancho,
-                  x: xDe(c.hueco),
-                  origen:
-                    c.fase === 'sale' ? x
-                    : c.fase === 'pasa' ? xAntes(c.hueco)
-                    : xDe(c.origen),
-                  fase: c.fase,
-                  retraso: c.retraso,
-                  turno: c.hueco + 1,
-                  seMueve: mueve,
-                })}
-                alt={`Copia: ${ALT[c.pose]}`}
+                source={svgFondo({ encuadre: modo, ancho, seMueve: mueve, conEstrellas: conUltra })}
+                alt={agentes}
+                {...crecida}
+              />
+            )}
+            {visibles.map(c => (
+              <Box key={`copia-${c.id}`} position="absolute" top={0} left={0}>
+                <Svg
+                  source={svgCopia({
+                    pose: c.pose,
+                    encuadre: modo,
+                    ancho,
+                    x: xDe(c.hueco),
+                    origen:
+                      c.fase === 'sale' ? x
+                      : c.fase === 'pasa' ? xAntes(c.hueco)
+                      : xDe(c.origen),
+                    fase: c.fase,
+                    retraso: c.retraso,
+                    turno: c.hueco + 1,
+                    seMueve: mueve,
+                  })}
+                  alt={`Copia: ${ALT[c.pose]}`}
+                  {...tamano}
+                />
+              </Box>
+            ))}
+            <Box key="gatita" {...(dividida ? { position: 'absolute', top: 0, left: 0 } : {})}>
+              <Svg
+                source={svg(dibujo)}
+                alt={texto === '' ? ALT[pose] : `${ALT[pose]}: ${texto}`}
                 {...tamano}
               />
             </Box>
-          ))}
-          <Box key="gatita" {...(dividida ? { position: 'absolute', top: 0, left: 0 } : {})}>
-            <Svg
-              source={svg(dibujo)}
-              alt={texto === '' ? ALT[pose] : `${ALT[pose]}: ${texto}`}
-              {...tamano}
-            />
+            {seDivide && (
+              <Box key="destello" position="absolute" top={0} left={0}>
+                <Svg source={svgDestello(dibujo)} alt="" {...tamano} />
+              </Box>
+            )}
+            {letreros.length > 0 && (
+              <Box key="letreros" position="absolute" top={0} left={0}>
+                <Svg
+                  source={svgLetreros({ encuadre: modo, ancho, letreros })}
+                  alt={`Letreros: ${letreros.map(l => l.texto).join(', ')}`}
+                  {...crecida}
+                />
+              </Box>
+            )}
+            {zonas.length > 0 && (
+              <Box position="absolute" top={0} left={0} width="100%" height="100%">
+                {zonas.flatMap(z => [
+                  <Box width={z.hueco} height="100%" flexShrink={0} />,
+                  <Box key={`mira-${z.id}`} width={z.ancho} height="100%" flexShrink={0}>
+                    <Box
+                      position="absolute" top={0} {...(z.aLaDerecha ? { right: 0 } : { left: 0 })}
+                      width={z.tarjeta} flexDirection="column" paddingX={1}
+                      borderStyle="round" borderColor="#EF916B" backgroundColor="#FCEBD7"
+                      display="none" hover={{ display: 'flex' }}
+                    >
+                      {z.tarea !== '' && <Text weight="bold" color="#3D2B1F" maxLines={2}>{z.tarea}</Text>}
+                      <Text color="#3D2B1F" wrap="truncate-end">{z.detalle}</Text>
+                    </Box>
+                  </Box>,
+                ])}
+              </Box>
+            )}
           </Box>
-          {seDivide && (
-            <Box key="destello" position="absolute" top={0} left={0}>
-              <Svg source={svgDestello(dibujo)} alt="" {...tamano} />
-            </Box>
-          )}
-          {letreros.length > 0 && (
-            <Box key="letreros" position="absolute" top={0} left={0}>
-              <Svg
-                source={svgLetreros({ encuadre: modo, ancho, letreros })}
-                alt={`Letreros: ${letreros.map(l => l.texto).join(', ')}`}
-                {...crecida}
-              />
-            </Box>
-          )}
-          {zonas.length > 0 && (
-            <Box position="absolute" top={0} left={0} width="100%" height="100%">
-              {zonas.flatMap(z => [
-                <Box width={z.hueco} height="100%" flexShrink={0} />,
-                <Box key={`mira-${z.id}`} width={z.ancho} height="100%" flexShrink={0}>
-                  <Box
-                    position="absolute" top={0} {...(z.aLaDerecha ? { right: 0 } : { left: 0 })}
-                    width={z.tarjeta} flexDirection="column" paddingX={1}
-                    borderStyle="round" borderColor="#EF916B" backgroundColor="#FCEBD7"
-                    display="none" hover={{ display: 'flex' }}
-                  >
-                    {z.tarea !== '' && <Text weight="bold" color="#3D2B1F" maxLines={2}>{z.tarea}</Text>}
-                    <Text color="#3D2B1F" wrap="truncate-end">{z.detalle}</Text>
-                  </Box>
-                </Box>,
-              ])}
-            </Box>
-          )}
+          <Box flexDirection="column" alignItems="flex-end">
+            {dividida && texto !== '' && (!conLetreros || a.estado === 'espera') && (
+              <Text bold>{texto}</Text>
+            )}
+            {agentes !== '' && <Text bold color="claude">{agentes}</Text>}
+            {sinGlobo && texto !== '' && <Text bold wrap="truncate-end">{aparte}</Text>}
+            <Button key="mimo" label={boton} onPress={() => mima($)} />
+          </Box>
         </Box>
-        <Box position="relative" flexDirection="column" alignItems="flex-end">
-          {dividida && texto !== '' && (!conLetreros || a.estado === 'espera') && (
-            <Text bold {...claro}>{texto}</Text>
-          )}
-          {agentes !== '' && (
-            <Text bold color={morado === 'si' ? '#FFB896' : 'claude'}>{agentes}</Text>
-          )}
-          {sinGlobo && texto !== '' && <Text bold wrap="truncate-end" {...claro}>{aparte}</Text>}
-          <Button key="mimo" label={boton} onPress={() => mima($)} />
-        </Box>
+        <Svg source={HUECO} alt="" width={1} height={alto} />
       </Box>
     )
   })

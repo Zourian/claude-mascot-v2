@@ -92,11 +92,11 @@ for (const [que, cambia] of [
     await empieza($)
     const { ui, svg } = await monta($)
     await ui.redraw(conAncho(60))
-    // De 0 a 224 en 4,5 s, antes de que se le ocurra nada; a los 1,8 s va a medio camino.
+    // De 0 a 210 en 4,1 s, antes de que se le ocurra nada; a los 1,8 s va a medio camino.
     await corre($, 'camina')
-    expect(lee((await svg()).source).viaje).toMatchObject({ px: 224, ms: 4_490 })
-    const va = recorrido(224, 1_800)
-    expect(va > 60 && va < 112).toBe(true)
+    expect(lee((await svg()).source).viaje).toMatchObject({ px: 210, ms: 4_100 })
+    const va = recorrido(210, 1_800)
+    expect(va > 60 && va < 105).toBe(true)
     await reloj.set(1_800)
     await cambia($, ui)
     // Ya en el primer dibujo con la medida nueva, no solo cuando el estado se entera;

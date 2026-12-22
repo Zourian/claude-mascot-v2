@@ -66,7 +66,7 @@ test('con muchas no hay letreros, pero sí una tarjeta por gatita', RATO, async 
 test('las zonas del ratón y sus tarjetas caben en la banda', RATO, async ($, on) => {
   const { ui } = await conAgentes($, on, 8)
   const [capa]: any[] = (await ui.findAll({ type: 'Box' })).filter(
-    (b: any) => b.props.width === '100%',
+    (b: any) => b.props.width === '100%' && b.props.position === 'absolute',
   )
   let llevo = 0
   for (const zona of capa.children) {
