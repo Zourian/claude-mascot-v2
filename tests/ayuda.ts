@@ -39,6 +39,17 @@ export const motor = (on: any, enLista: any[] = []) => {
   return reloj
 }
 
+/**
+ * Como si el mod se acabara de recargar: el módulo empieza de cero y el motor aún guarda lo que
+ * escribió el de antes. Va antes de `empieza`.
+ */
+export const recargado = (on: any, guardado: Record<string, unknown>) =>
+  on('state.get', async (_: any, e: any, next: any) => {
+    const leido = await next(e)
+    const sinEscribir = leido.value.version === 0 && e.key in guardado
+    return sinEscribir ? { value: { value: guardado[e.key], version: 0 } } : leido
+  })
+
 export const empieza = ($: any) =>
   $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 

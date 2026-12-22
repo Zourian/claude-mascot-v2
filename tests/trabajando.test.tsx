@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import {
-  acaba1, cuela, cuenta, empieza, empieza1, gatita, lanza, monta, motor, poses, RATO, usa1,
+  acaba1, cuela, cuenta, empieza, empieza1, gatita, lanza, monta, motor, poses, RATO, recargado, usa1,
 } from './ayuda'
 
 const turno = ($: any) => $.turn.start({ text: 'hola', turnId: 't1' })
@@ -244,5 +244,31 @@ test('si al recargarse la sesión está libre, no vuelve ninguna copia', RATO, a
   await $.session.state({ status: 'busy' })
   await reloj.advance(1_000)
   expect((await cuenta(ui)).copias).toHaveLength(0)
+  await ui.unmount()
+})
+
+test('si se recarga con un agente de un workflow y otro normal, siguen los dos', RATO, async ($, on) => {
+  const copia = (id: string, hueco: number, esUltra: boolean) => ({
+    id, hueco, esUltra, tarea: `Tarea ${id}`, hace: 'Pensando', detalle: 'Pensando',
+    pose: 'think', fase: 'aqui', origen: -1, nace: 0, retraso: 0,
+  })
+  recargado(on, {
+    copias: { shape: 'copias-2', value: [copia('a1', 0, true), copia('a2', 1, false)] },
+  })
+  // El normal sale en la lista y se divide ya; del otro se sabe al ver que la sesión sigue ocupada.
+  const reloj = motor(on, [{ id: 'a2', status: 'running', description: 'Tarea a2' }])
+  await empieza($)
+  const { ui } = await monta($)
+  await $.session.state({ status: 'busy' })
+  await reloj.advance(3_000)
+  const { copias, textos } = await cuenta(ui)
+  expect(copias).toHaveLength(2)
+  // Cada una en su hueco.
+  expect(new Set(copias.map((c: any) => c.source)).size).toBe(2)
+  expect(textos).toMatch(/Ultracode · 2 agentes/)
+  expect(textos).toMatch(/Tarea a1/)
+  await acaba1($, 'a1')
+  await reloj.advance(1_000)
+  expect((await cuenta(ui)).copias).toHaveLength(1)
   await ui.unmount()
 })

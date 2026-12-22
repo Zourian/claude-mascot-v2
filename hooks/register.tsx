@@ -39,6 +39,11 @@ const mimos = atom({ plugin: 'mascot-v2', key: 'mimos' } as const, 0)
 const vista = atom({ plugin: 'mascot-v2', key: 'vista' } as const, 'completa')
 const seMueve = atom({ plugin: 'mascot-v2', key: 'seMueve' } as const, true)
 const idioma = atom({ plugin: 'mascot-v2', key: 'idioma' } as const, 'es')
+/**
+ * Al acabar el último turno quedaba algo de fondo, como un comando: con eso la sesión está libre.
+ * Lo guarda el motor porque nadie lo repite al recargarse.
+ */
+const deFondo = atom({ plugin: 'mascot-v2', key: 'deFondo' } as const, false)
 
 const GESTO_MS = 6_000
 const SUENO_MS = 5 * 60_000
@@ -205,8 +210,6 @@ let deAntes: Copia[] = []
 let aMedias = false
 /** La sesión hace algo, aunque el turno haya acabado: esperar a un workflow, por ejemplo. */
 let ocupada = false
-/** Al acabar el turno quedaba algo de fondo, como un comando: con eso la sesión está libre. */
-let deFondo = false
 let olvido: Timer | undefined
 const relevos = new Map<string, Timer>()
 const ultimaPose = new Map<string, number>()
@@ -288,10 +291,10 @@ const aDormirLuego = ($: EngineInterface) => {
 /** Se duerme, salvo que haya algo en marcha, también de fondo: entonces, más tarde. */
 async function seDuerme($: EngineInterface) {
   const antes = divisiones
-  const manda = (await read($, copias)).length > 0
+  const vela = (await read($, copias)).length > 0 || (await read($, deFondo))
   // Puede dividirse justo ahora: por eso se mira otra vez al escribir, como en `camina`.
-  const puede = (a: Animo) => a.estado === 'calma' && !ocupada && !deFondo && divisiones === antes
-  const seDurmio = !manda && (await cambia($, () => ({ dormida: true, gesto: null }), puede))
+  const puede = (a: Animo) => a.estado === 'calma' && !ocupada && divisiones === antes
+  const seDurmio = !vela && (await cambia($, () => ({ dormida: true, gesto: null }), puede))
   if (!seDurmio) {
     aDormirLuego($)
   }
@@ -517,6 +520,15 @@ const arrima = async ($: EngineInterface) => {
   }
 }
 
+/** El primer hueco sin copia, contando de más cerca a más lejos. */
+const huecoLibre = (todas: readonly Copia[]): number => {
+  let hueco = 0
+  while (todas.some(c => c.hueco === hueco)) {
+    hueco++
+  }
+  return hueco
+}
+
 type Quehacer =
   Pick<Copia, 'esUltra' | 'tarea'> & Partial<Pick<Copia, 'pose' | 'hace' | 'detalle'>>
 
@@ -541,10 +553,7 @@ const divide = async (
   let retraso = 0
   await update($, copias, todas => {
     const otras = todas.filter(c => c.id !== id)
-    let hueco = 0
-    while (otras.some(c => c.hueco === hueco)) {
-      hueco++
-    }
+    const hueco = huecoLibre(otras)
     const vecina = otras.find(
       c => c.hueco === lugares[hueco]?.vecina && c.fase !== 'sale',
     )
@@ -634,12 +643,15 @@ const recupera = async ($: EngineInterface) => {
     enMarcha.add(id)
     lanzados.set(id, { esUltra, tarea })
   }
-  await update($, copias, todas => [
-    ...todas,
-    ...vuelven
-      .filter(v => !todas.some(c => c.id === v.id || c.hueco === v.hueco))
-      .map((v): Copia => ({ ...v, fase: 'aqui', retraso: 0 })),
-  ])
+  await update($, copias, todas => {
+    const juntas = [...todas]
+    for (const v of vuelven.filter(v => !todas.some(c => c.id === v.id))) {
+      // Su hueco puede tenerlo ya otra, que se dividió antes de saberse que esta seguía.
+      const hueco = juntas.some(c => c.hueco === v.hueco) ? huecoLibre(juntas) : v.hueco
+      juntas.push({ ...v, hueco, fase: 'aqui', retraso: 0 })
+    }
+    return juntas
+  })
   await cambia($, () => ({ dormida: false }))
   await apuntaUltra($)
 }
@@ -804,7 +816,6 @@ export const register: Register = on => {
     } else {
       siesta?.cancel()
       finGesto?.cancel()
-      deFondo = false
       enCurso = 0
       await cambia($, () => ({
         estado: 'piensa',
@@ -943,9 +954,11 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // De las tareas de fondo solo mira si queda alguna. Cuando una acaba empieza otro turno.
-  on('classic.Stop', ($, e, next) => {
-    deFondo = (e.background_tasks ?? []).some(t => t.status === 'running')
+  // De las tareas de fondo solo mira si queda alguna. Cuando una acaba empieza otro turno. Si uno
+  // se interrumpe no pasa por aquí: vale lo último que se supo.
+  on('classic.Stop', async ($, e, next) => {
+    const queda = (e.background_tasks ?? []).some(t => t.status === 'running')
+    await update($, deFondo, () => queda)
     return next(e)
   })
 

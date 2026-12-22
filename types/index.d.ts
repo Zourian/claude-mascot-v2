@@ -90,6 +90,7 @@ declare module 'claude-code' {
       vista: Vista
       seMueve: boolean
       idioma: Idioma
+      deFondo: boolean
     }
   }
 }

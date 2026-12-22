@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 
 import {
   acaba1, cuela, cuenta, empieza, empieza1, gatita, lanza, letreros, monta, motor, poses, RATO,
-  usa1,
+  recargado, usa1,
 } from './ayuda'
 
 const ADMINISTRA = 'Chica gato repasando una lista en su tabla'
@@ -159,6 +159,34 @@ test('con un comando de fondo tampoco se duerme, aunque la sesión esté libre',
   await turno([])
   expect(await poses(reloj, ui, 280)).not.toContain(DORMIDA)
   expect(await poses(reloj, ui, 30)).toContain(DORMIDA)
+  await ui.unmount()
+})
+
+test('si se interrumpe un turno, no olvida lo que seguía de fondo', RATO, async ($, on) => {
+  const reloj = motor(on)
+  on('classic.Stop', () => ({}) as any)
+  await empieza($)
+  const { ui } = await monta($)
+  await $.turn.start({ text: 'hola', turnId: 't1' } as any)
+  await $.classic.Stop({
+    stop_hook_active: false,
+    background_tasks: [{ id: 'b1', type: 'shell', status: 'running', description: 'espera' }],
+  } as any)
+  await $.turn.complete({ reason: 'answer', turnId: 't1', answer: 'ok' } as any)
+  // Al interrumpirlo no hay `Stop` que diga lo que queda.
+  await $.turn.start({ text: 'otra cosa', turnId: 't2' } as any)
+  await $.turn.complete({ reason: 'aborted', turnId: 't2', answer: '' } as any)
+  await $.session.state({ status: 'idle' })
+  expect(await poses(reloj, ui, 330)).not.toContain(DORMIDA)
+  await ui.unmount()
+})
+
+test('si se recarga con algo de fondo, tampoco se duerme', RATO, async ($, on) => {
+  recargado(on, { deFondo: true })
+  const reloj = motor(on)
+  await empieza($)
+  const { ui } = await monta($)
+  expect(await poses(reloj, ui, 330)).not.toContain(DORMIDA)
   await ui.unmount()
 })
 
