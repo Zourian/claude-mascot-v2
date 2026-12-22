@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 
 import { recorrido, TRANCO } from '../hooks/dibujo'
 import {
-  acaba1, BANDA, cuenta, empieza, empieza1, lanza, monta, motor, RATO, SUPERFICIES, tecla,
+  acaba1, BANDA, cuenta, empieza, empieza1, lanza, monta, motor, RATO, SUPERFICIES, tecla, usa1,
 } from './ayuda'
 
 test('se dibuja en todas las superficies', RATO, async ($, on) => {
@@ -120,6 +120,30 @@ test('avisa cuando espera un permiso', RATO, async ($, on) => {
   await ui.unmount()
 })
 
+test('al darle permiso vuelve a lo que hacía', RATO, async ($, on) => {
+  const reloj = motor(on)
+  let banda: any
+  const vistas: string[] = []
+  on('tool.call', async () => {
+    await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+    vistas.push(await banda.alt())
+    await $.session.state({ status: 'busy' })
+    await reloj.advance(30_000)
+    vistas.push(await banda.alt())
+    return { result: {} } as any
+  })
+  await empieza($)
+  banda = await monta($)
+  await $.turn.start({ text: 'hola', turnId: 't1' } as any)
+  await $.tool.call({ tool: 'Bash', command: 'ls' } as any)
+  expect(vistas[0]).toMatch(/permiso/)
+  expect(vistas[1]).toMatch(/laptop: Ejecutando un comando/)
+  // Y al acabar la herramienta, piensa.
+  await reloj.advance(2_000)
+  expect(await banda.alt()).toMatch(/pensando/)
+  await banda.ui.unmount()
+})
+
 test('/gatita la esconde, la asoma y la deja quieta', RATO, async ($, on) => {
   motor(on)
   await empieza($)
@@ -208,6 +232,69 @@ test('cada copia hace lo que hace su agente', RATO, async ($, on) => {
   await ui.unmount()
 })
 
+test('si el agente cambia pronto de herramienta, su copia acaba en la pose de la última', RATO, async ($, on) => {
+  const reloj = motor(on)
+  const spawn = lanza($, on)
+  on('tool.call', () => ({ result: {} }) as any)
+  await empieza($)
+  const { ui } = await monta($)
+  const pose = async () => (await cuenta(ui)).copias[0].alt
+  await spawn()
+  await empieza1($, 'a1')
+  await reloj.advance(1_000)
+  await usa1($, 'a1', 'Read')
+  await reloj.advance(500)
+  await usa1($, 'a1', 'Bash')
+  // No cambia dos veces seguidas: espera un poco.
+  await reloj.advance(500)
+  expect(await pose()).toMatch(/tablet/)
+  await reloj.advance(2_000)
+  expect(await pose()).toMatch(/laptop/)
+  // Si vuelve a la de antes mientras espera, ya no cambia.
+  await usa1($, 'a1', 'Read')
+  await usa1($, 'a1', 'Bash')
+  await reloj.advance(10_000)
+  expect(await pose()).toMatch(/laptop/)
+  await ui.unmount()
+})
+
+test('si la herramienta empieza antes de que llegue la copia, se pone con ella al llegar', RATO, async ($, on) => {
+  const reloj = motor(on)
+  const spawn = lanza($, on)
+  on('tool.call', () => ({ result: {} }) as any)
+  await empieza($)
+  const { ui } = await monta($)
+  await spawn()
+  await empieza1($, 'a1')
+  await usa1($, 'a1', 'Bash')
+  await reloj.advance(3_000)
+  expect((await cuenta(ui)).copias[0].alt).toMatch(/laptop/)
+  await ui.unmount()
+})
+
+test('la que no cabía sale haciendo lo que hace su agente', RATO, async ($, on) => {
+  const reloj = motor(on)
+  const spawn = lanza($, on)
+  on('tool.call', () => ({ result: {} }) as any)
+  await empieza($)
+  const { ui } = await monta($)
+  for (let i = 1; i <= 16; i++) {
+    await spawn()
+    await empieza1($, `a${i}`)
+  }
+  await reloj.advance(5_000)
+  for (let i = 1; i <= 16; i++) {
+    await usa1($, `a${i}`, 'Bash')
+  }
+  await reloj.advance(5_000)
+  await acaba1($, 'a1')
+  await reloj.advance(3_000)
+  const { copias } = await cuenta(ui)
+  expect(copias).toHaveLength(8)
+  expect(copias.map(c => c.alt).filter(alt => !/laptop/.test(alt))).toEqual([])
+  await ui.unmount()
+})
+
 test('con muchos agentes dibuja las que caben y dice cuántos son', RATO, async ($, on) => {
   const reloj = motor(on)
   const spawn = lanza($, on)
@@ -248,6 +335,21 @@ test('/gatita divide la muestra dividida en todas las superficies', RATO, async 
   const camina: any = await $.command.run({ command: 'gatita', args: 'camina' } as any)
   expect(camina.text).toMatch(/dividida/)
   const { ui } = await monta($)
+  await reloj.advance(12_000)
+  expect((await cuenta(ui)).copias).toHaveLength(0)
+  await ui.unmount()
+})
+
+test('/gatita divide con menos que antes: las que sobran se juntan', RATO, async ($, on) => {
+  const reloj = motor(on)
+  await empieza($)
+  const { ui } = await monta($)
+  const divide = (n: number) => $.command.run({ command: 'gatita', args: `divide ${n}` } as any)
+  await divide(5)
+  await reloj.advance(3_000)
+  await divide(2)
+  await reloj.advance(2_000)
+  expect((await cuenta(ui)).copias).toHaveLength(2)
   await reloj.advance(12_000)
   expect((await cuenta(ui)).copias).toHaveLength(0)
   await ui.unmount()

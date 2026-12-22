@@ -178,6 +178,8 @@ let finTecleo: Timer | undefined
 let vida: Timer | undefined
 let reloj: Timer | undefined
 let enCurso = 0
+/** Lo que hace con la última herramienta: tras un permiso, vuelve a ello. */
+let faena: Pick<Animo, 'tarea' | 'detalle' | 'hace'> = CALMA
 let tecleando = false
 let paso = 0
 /** Cuántas veces se ha dividido: lo nota quien iba a echar a andar mientras tanto. */
@@ -195,6 +197,8 @@ const lanzados = new Map<string, Pick<Copia, 'esUltra' | 'tarea'>>()
 const enMarcha = new Set<string>()
 const relevos = new Map<string, Timer>()
 const ultimaPose = new Map<string, number>()
+/** Las copias que aún no podían cambiar de pose, y cuándo se mira otra vez. */
+const repasos = new Map<string, Timer>()
 let demos: Timer[] = []
 let finUltra: Timer | undefined
 let finMuestra: Timer | undefined
@@ -500,12 +504,13 @@ const arrima = async ($: EngineInterface) => {
   }
 }
 
-type Quehacer = Pick<Copia, 'esUltra' | 'tarea'> & Partial<Pick<Copia, 'hace' | 'detalle'>>
+type Quehacer =
+  Pick<Copia, 'esUltra' | 'tarea'> & Partial<Pick<Copia, 'pose' | 'hace' | 'detalle'>>
 
 /** Se divide: una copia más, que sale de su vecina o de la gatita. */
 const divide = async (
   $: EngineInterface, id: string,
-  { esUltra, tarea, hace = 'Pensando', detalle = hace }: Quehacer,
+  { esUltra, tarea, pose = 'think', hace = 'Pensando', detalle = hace }: Quehacer,
 ) => {
   if ((await read($, copias)).some(c => c.id === id && c.fase !== 'sale')) {
     return
@@ -533,7 +538,7 @@ const divide = async (
     const nace = Math.max(ahora, vecina ? vecina.nace + ESCALON_MS : ahora)
     retraso = Math.round(nace - ahora)
     const copia: Copia = {
-      id, esUltra, hueco, hace, detalle, tarea, pose: 'think', fase: 'llega',
+      id, esUltra, hueco, hace, detalle, tarea, pose, fase: 'llega',
       origen: vecina?.hueco ?? -1, nace, retraso,
     }
     return [...otras, copia]
@@ -551,6 +556,7 @@ const junta = async ($: EngineInterface, id: string) => {
   if (!activas.some(c => c.id === id)) {
     return
   }
+  repasos.get(id)?.cancel()
   // Si fue al estrechar la ventana cuando dejaron de caber, el dibujo ya las juntó.
   if (!(await read($, apretada)) && noCaben((await read($, animo)).x, activas.length)) {
     await update($, apretada, () => true)
@@ -566,6 +572,7 @@ const junta = async ($: EngineInterface, id: string) => {
 /** Quita la copia ya junta y, si alguna no cabía, le da su hueco. */
 async function despide($: EngineInterface, id: string) {
   relevos.delete(id)
+  repasos.delete(id)
   ultimaPose.delete(id)
   await update($, copias, todas => todas.filter(c => c.id !== id))
   const quedan = await read($, copias)
@@ -613,12 +620,16 @@ const trabajaCopia = async ($: EngineInterface, id: string, herramienta: string)
   const { pose, hace, texto: detalle } = tareaDe(herramienta)
   const copia = (await read($, copias)).find(c => c.id === id)
   const ahora = await $.clock.now()
-  const antes = ultimaPose.get(id)
-  const cambiaPose =
-    copia?.fase === 'aqui' && copia.pose !== pose &&
-    (antes === undefined || ahora - antes >= POSE_MS)
+  // Lo que falta para que pueda cambiar: antes tiene que llegar, y no hacerlo muy seguido.
+  const falta =
+    copia?.fase === 'aqui' ? (ultimaPose.get(id) ?? -POSE_MS) + POSE_MS - ahora : DIVIDE_MS
+  const quiere = copia !== undefined && copia.fase !== 'sale' && copia.pose !== pose
+  const cambiaPose = quiere && falta <= 0
+  repasos.get(id)?.cancel()
   if (cambiaPose) {
     ultimaPose.set(id, ahora)
+  } else if (quiere) {
+    repasos.set(id, $.clock.after(falta, () => void trabajaCopia($, id, herramienta)))
   }
   // El letrero es ligero: ese no espera.
   if (copia && (cambiaPose || copia.hace !== hace || copia.detalle !== detalle)) {
@@ -643,6 +654,12 @@ const DEMO: readonly (readonly [tarea: string, ...herramientas: string[]])[] = [
 const demuestra = async ($: EngineInterface, cuantas: number) => {
   demos.forEach(t => t.cancel())
   demos = []
+  // Las que sobran de la muestra anterior se han quedado sin quien las junte.
+  for (const { id } of await read($, copias)) {
+    if (id.startsWith('demo-') && Number(id.slice('demo-'.length)) >= cuantas) {
+      await junta($, id)
+    }
+  }
   for (let i = 0; i < cuantas; i++) {
     const id = `demo-${i}`
     const [tarea, ...herramientas] = DEMO[i % DEMO.length]!
@@ -801,13 +818,12 @@ export const register: Register = on => {
     }
     if (e.tool === 'Agent' || e.tool === 'Workflow') {
       // Los llama y, si se queda esperándolos, los administra.
-      await cambia($, () => ({
-        estado: 'trabaja', tarea: AL_MANDO.pose, detalle: AL_MANDO.texto, hace: undefined,
-      }))
+      faena = { tarea: AL_MANDO.pose, detalle: AL_MANDO.texto, hace: undefined }
+      await cambia($, () => ({ estado: 'trabaja', ...faena }))
       await gesto($, tarea, LLAMADA_MS)
     } else {
-      const { pose, texto, hace } = tarea
-      await cambia($, () => ({ estado: 'trabaja', tarea: pose, detalle: texto, hace }))
+      faena = { tarea: tarea.pose, detalle: tarea.texto, hace: tarea.hace }
+      await cambia($, () => ({ estado: 'trabaja', ...faena }))
     }
     try {
       return await next(e)
@@ -850,11 +866,9 @@ export const register: Register = on => {
       if (e.status === 'idle' && estado !== 'calma') {
         await cambia($, () => ({ estado: 'calma', detalle: '' }))
       } else if (e.status === 'busy' && estado === 'espera') {
-        // Si el permiso era para un agente al que espera, sigue administrando.
-        await cambia($, a =>
-          enCurso > 0 && a.tarea === AL_MANDO.pose ?
-            { estado: 'trabaja', detalle: AL_MANDO.texto, hace: undefined }
-          : { estado: 'piensa', detalle: '' },
+        // Con una herramienta en marcha, suya o de un agente al que espera, sigue con ella.
+        await cambia($, () =>
+          enCurso > 0 ? { estado: 'trabaja', ...faena } : { estado: 'piensa', detalle: '' },
         )
       }
     }
