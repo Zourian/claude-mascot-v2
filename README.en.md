@@ -1,6 +1,6 @@
-# Claude Mascot v2
+# Claude Mascot v2: all the details
 
-*[En español](README.md)*
+*[Front page](README.md) | [En español](README.es.md)*
 
 The kitty from the “Gatita pixel” widget, living above the prompt bar in Claude Code. She uses the
 widget's sprites. The laptop and checklist poses are put together from pieces of those same
