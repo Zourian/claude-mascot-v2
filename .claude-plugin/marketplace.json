@@ -1,0 +1,6 @@
+{
+  "name": "zourian",
+  "owner": { "name": "Zourian" },
+  "description": "Mods de Zourian para Claude Code",
+  "plugins": [{ "name": "mascot-v2", "source": "./" }]
+}
