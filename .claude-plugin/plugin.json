@@ -1,7 +1,7 @@
 {
   "name": "mascot-v2",
   "displayName": "Claude Mascot v2",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "La gatita pixel animada encima de la barra de prompts: reacciona a lo que hace Claude",
   "types": "./types/index.d.ts"
 }

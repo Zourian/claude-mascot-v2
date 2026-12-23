@@ -484,12 +484,13 @@ const noCaben = (x: number, n: number, hasta = tope): boolean => {
   return Math.min(n, caben(SEPARACION)) > caben(ancha)
 }
 
-/** Los huecos, tan juntos como toque ahora. */
-const lugaresAhora = async ($: EngineInterface) =>
-  sitios(
-    Math.min((await read($, animo)).x, tope), tope,
-    (await read($, apretada)) ? SEPARACION : ancha,
-  )
+/** Los huecos, tan juntos como toque ahora: también si al estrecharse las juntó solo el dibujo. */
+const lugaresAhora = async ($: EngineInterface) => {
+  const { x } = await read($, animo)
+  const activas = (await read($, copias)).filter(c => c.fase !== 'sale').length
+  const juntas = (await read($, apretada)) || noCaben(x, activas)
+  return sitios(Math.min(x, tope), tope, juntas ? SEPARACION : ancha)
+}
 
 /** Al cabo de `ms` la copia ya está en su sitio. */
 const aterriza = ($: EngineInterface, id: string, ms: number) => {
@@ -820,7 +821,9 @@ const demuestra = async ($: EngineInterface, cuantas: number) => {
 }
 
 const mima = async ($: EngineInterface) => {
-  const n = await read($, mimos)
+  // La cuenta es de todas las sesiones: otra puede haberla subido desde que esta la leyó.
+  const guardados = await $.store.get('mimos').catch(() => undefined)
+  const n = Math.max(await read($, mimos), typeof guardados === 'number' ? guardados : 0)
   await update($, mimos, () => n + 1)
   await gesto($, MIMOS[n % MIMOS.length]!)
   aDormirLuego($)

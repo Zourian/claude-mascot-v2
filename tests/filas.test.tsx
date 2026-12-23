@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import {
-  acaba1, conAncho, cuenta, empieza, empieza1, gatita, lanza, lee, monta, motor, RATO, usa1,
+  acaba1, conAncho, cuenta, empieza, empieza1, gatita, lanza, lee, monta, motor, RATO, recargado, usa1,
 } from './ayuda'
 
 /** Dónde está cada una, la gatita incluida, de izquierda a derecha. */
@@ -101,3 +101,28 @@ for (const semilla of [1, 2, 3, 4, 5, 6]) {
     await ui.unmount()
   })
 }
+
+test('si la ventana se estrecha y las junta, tampoco queda un hueco al otro lado', RATO, async ($, on) => {
+  // Con ella hacia la izquierda: de un lado cabe una copia, y del otro, varias.
+  recargado(on, {
+    animo: {
+      shape: 'animo-2',
+      value: {
+        estado: 'calma', tarea: 'helper', detalle: '', gesto: null, escribe: false,
+        dormida: false, x: 130, volteada: false, paseo: null,
+      },
+    },
+  })
+  const { reloj, ui } = await conAgentes($, on, 5)
+  expect(lee((await gatita(ui)).source).x).toBe(130)
+  // Acaba la de la izquierda, que es la segunda en salir.
+  await acaba1($, 'a2')
+  await reloj.advance(3_000)
+  expect(pasos(await equis(ui))).toHaveLength(1)
+  for (const columnas of [80, 68, 60, 100, 74]) {
+    await ui.redraw(conAncho(columnas))
+    await reloj.advance(3_000)
+    expect(pasos(await equis(ui))).toHaveLength(1)
+  }
+  await ui.unmount()
+})

@@ -345,7 +345,7 @@ export const dura = (px: number): number => (px === 0 ? 0 : Math.round(ritmo(px)
 
 /** Cuánto lleva recorrido de esos `px` a los `ms` de echar a andar. */
 export const recorrido = (px: number, ms: number): number => {
-  const { trancos, coge, frena, lento } = ritmo(px)
+  const { trancos, coge, frena } = ritmo(px)
   const cuadros = (desde: number, cada: number, tope: number) =>
     Math.min(tope, Math.max(0, Math.floor((ms - desde) / cada)))
   const medio = CUADROS / 2

@@ -354,3 +354,19 @@ test('/gatita divide con menos que antes: las que sobran se juntan', RATO, async
   expect((await cuenta(ui)).copias).toHaveLength(0)
   await ui.unmount()
 })
+
+test('si otra sesión también le da mimos, la cuenta no vuelve atrás', RATO, async ($, on) => {
+  const guardado = new Map<string, unknown>([['mimos', 5]])
+  // El almacén es un archivo de todas las sesiones: aquí se puede tocar desde fuera.
+  motor((evento: string, ...resto: any[]) =>
+    evento.startsWith('store.') ? { catch: () => {} } : on(evento as any, ...(resto as [any])))
+  on('store.get', (_: any, e: any) => ({ value: guardado.get(e.key) }))
+  on('store.set', (_: any, e: any) => {
+    guardado.set(e.key, e.value)
+    return { value: undefined }
+  })
+  await empieza($)
+  guardado.set('mimos', 9)
+  await $.command.run({ command: 'gatita', args: 'mimo' } as any)
+  expect(guardado.get('mimos')).toBe(10)
+})
