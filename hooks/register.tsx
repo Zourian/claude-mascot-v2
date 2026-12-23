@@ -57,6 +57,9 @@ const ESCALON_MS = 220
 // Una copia no cambia de pose más a menudo: cada cambio es un dibujo que enviar.
 const POSE_MS = 2_500
 const DEMO_MS = 9_000
+// Lo más largo que enseña de una tarea, y de cuántos agentes se acuerda.
+const TAREA_MAX = 120
+const LANZADOS_MAX = 200
 // Lo que espera, tras recargarse, a saber si hay trabajo en marcha.
 const RECUPERA_MS = 2_000
 // Lo que dura la muestra de `/gatita ultra`.
@@ -116,8 +119,9 @@ const TAREAS: Readonly<Record<string, Required<Gesto>>> = {
   SendMessage: { pose: 'administra', texto: 'Dando instrucciones', hace: 'Dirigiendo' },
 }
 
+// El nombre viene de fuera: con uno como `constructor`, `TAREAS[…]` daría lo que hereda todo objeto.
 const tareaDe = (herramienta: string): Required<Gesto> =>
-  TAREAS[herramienta] ??
+  (Object.hasOwn(TAREAS, herramienta) ? TAREAS[herramienta] : undefined) ??
   (herramienta.startsWith('mcp__') ?
     { pose: 'helper', texto: 'Usando un conector', hace: 'Un conector' }
   : { pose: 'helper', texto: 'Usando una herramienta', hace: 'Usando algo' })
@@ -529,6 +533,32 @@ const huecoLibre = (todas: readonly Copia[]): number => {
   return hueco
 }
 
+/**
+ * La descripción de un agente la escribe el modelo, quizá con texto de una web o de un archivo. Se
+ * enseña en una línea corta y sin caracteres invisibles, que moverían el cursor de la terminal o
+ * darían la vuelta al texto.
+ */
+const limpia = (descripcion: unknown): string => {
+  const letras = Array.from(
+    String(descripcion ?? '').slice(0, 1_000).replace(/[\p{C}\p{Zl}\p{Zp}\s]+/gu, ' ').trim(),
+  )
+  return letras.length > TAREA_MAX ? `${letras.slice(0, TAREA_MAX - 1).join('')}…` : letras.join('')
+}
+
+/** Se acuerda de lo último que se lanzó, sin crecer sin fin en una sesión larga. */
+const apuntaLanzado = (id: string, lanzado: Pick<Copia, 'esUltra' | 'tarea'>) => {
+  lanzados.delete(id)
+  lanzados.set(id, lanzado)
+  for (const viejo of lanzados.keys()) {
+    if (lanzados.size <= LANZADOS_MAX) {
+      break
+    }
+    if (!enMarcha.has(viejo)) {
+      lanzados.delete(viejo)
+    }
+  }
+}
+
 type Quehacer =
   Pick<Copia, 'esUltra' | 'tarea'> & Partial<Pick<Copia, 'pose' | 'hace' | 'detalle'>>
 
@@ -641,7 +671,7 @@ const recupera = async ($: EngineInterface) => {
   deAntes = []
   for (const { id, esUltra, tarea } of vuelven) {
     enMarcha.add(id)
-    lanzados.set(id, { esUltra, tarea })
+    apuntaLanzado(id, { esUltra, tarea })
   }
   await update($, copias, todas => {
     const juntas = [...todas]
@@ -662,7 +692,7 @@ const empiezaAgente = async ($: EngineInterface, id: string) => {
   if (!lanzados.has(id)) {
     const agente = (await $.agent.list()).find(a => a.id === id)
     if (agente) {
-      lanzados.set(id, { esUltra: false, tarea: agente.description })
+      apuntaLanzado(id, { esUltra: false, tarea: limpia(agente.description) })
     }
   }
   const lanzado = lanzados.get(id)
@@ -742,6 +772,12 @@ const registra = ($: EngineInterface, cual: Idioma) => {
   return $.command.register({ name: 'gatita', description, argumentHint, immediate: true })
 }
 
+/**
+ * Ella solo mira. Si algo suyo falla, lo que hacía Claude sigue igual: `next` repite lo que ya
+ * salió, sin hacerlo dos veces, o lo hace si aún no había empezado.
+ */
+const siFalla = <E, V>(_: EngineInterface, e: E, next: (e: E) => V): V => next(e)
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const empezo = await next(e)
@@ -800,15 +836,15 @@ export const register: Register = on => {
     const empezado = await next(e)
     if (empezado.deny === undefined && empezado.agentId !== undefined) {
       const id = empezado.agentId
-      const lanzado = { esUltra: e.workflow !== undefined, tarea: e.description }
-      lanzados.set(id, lanzado)
+      const lanzado = { esUltra: e.workflow !== undefined, tarea: limpia(e.description) }
+      apuntaLanzado(id, lanzado)
       if (enMarcha.has(id)) {
         await divide($, id, lanzado)
       }
     }
 
     return empezado
-  })
+  }).catch(siFalla)
 
   on('turn.start', async ($, e, next) => {
     if (e.agentId !== undefined) {
@@ -839,7 +875,7 @@ export const register: Register = on => {
       repasoAjuste = $.clock.after(50, () => void miraAjuste($, true))
     }
     return ajustes
-  })
+  }).catch(siFalla)
 
   // De cada nota que el motor mete en la conversación mira el tipo, nunca el contenido.
   on('session.append', { door: 'attachment' }, async ($, e, next) => {
@@ -851,7 +887,7 @@ export const register: Register = on => {
     }
 
     return next(e)
-  })
+  }).catch(siFalla)
 
   // Así cambia en el acto, sin esperar al próximo mensaje: manda lo que responde.
   on('command.run', { command: 'effort' }, async ($, e, next) => {
@@ -864,7 +900,7 @@ export const register: Register = on => {
     }
 
     return hecho
-  })
+  }).catch(siFalla)
 
   // Con /clear o /resume sigue el proceso, pero la sesión es otra.
   on('session.end', { reason: ['clear', 'resume'] }, async ($, e, next) => {
@@ -910,7 +946,7 @@ export const register: Register = on => {
         })
       }
     }
-  })
+  }).catch(siFalla)
 
   // Un permiso o una pregunta pendientes: la gatita avisa de que toca responder.
   on('session.state', async ($, e, next) => {
@@ -960,7 +996,7 @@ export const register: Register = on => {
     const queda = (e.background_tasks ?? []).some(t => t.status === 'running')
     await update($, deFondo, () => queda)
     return next(e)
-  })
+  }).catch(siFalla)
 
   on('turn.complete', async ($, e, next) => {
     if (e.agentId !== undefined) {

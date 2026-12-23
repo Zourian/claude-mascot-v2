@@ -171,6 +171,7 @@ test('cuando la app relee los ajustes los mira, y si los lee otro plugin no', as
   let gancho: any
   register(((evento: string, ...resto: any[]) => {
     gancho = evento === 'settings.read' ? resto.at(-1) : gancho
+    return { catch: () => {} }
   }) as any, {} as any)
   const esperas: number[] = []
   const $ = { clock: { after: (ms: number) => (esperas.push(ms), { cancel: () => {} }) } }
