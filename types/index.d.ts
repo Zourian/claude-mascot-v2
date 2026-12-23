@@ -46,9 +46,12 @@ export type Copia = {
   hace: string
   detalle: string
   tarea: string
-  /** `pasa`: ya estaba, y se corre a un sitio más junto. */
-  fase: 'llega' | 'aqui' | 'pasa' | 'sale'
-  /** El hueco de la copia de la que se desprende; -1, la gatita. */
+  /**
+   * `pasa`: ya estaba, y se juntan todas más. `corre`: ya estaba, y ocupa el hueco que dejó una de
+   * su lado al irse.
+   */
+  fase: 'llega' | 'aqui' | 'pasa' | 'corre' | 'sale'
+  /** El hueco de la copia de la que se desprende, o si se corre, el que deja; -1, la gatita. */
   origen: number
   /** Cuándo empieza a desprenderse, y cuánto esperó para ello. */
   nace: number

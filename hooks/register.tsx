@@ -6,6 +6,7 @@ import {
   ALTO, ANCHO, CELDAS, DIVIDE_MS, ESCALA, MAX_COPIAS, PIE, SEPARACION, TRANCO,
   celdas, dura, globo, recorrido, separada, sitios, svg, svgCopia, svgDestello, svgFondo, svgLetreros,
 } from './dibujo'
+import type { Sitio } from './dibujo'
 import { AYUDA, ordenDe, traduce } from './idioma'
 import { SALE_MS, svgUltra } from './ultra'
 
@@ -278,7 +279,12 @@ const mide = async (
     (topes.get(superficie) === suyo && Math.max(a.x, a.paseo.hasta) <= suyo)
   topes.set(superficie, suyo)
   // El paseo es uno para todas: tiene que caber en la más estrecha.
+  const antes = tope
   tope = Math.min(...topes.values())
+  if (tope !== antes) {
+    // Con otro ancho los huecos caen en otros sitios, y podría quedar uno vacío en medio.
+    $.clock.after(0, () => void cierraFilas($))
+  }
   if (sigue) {
     return a
   }
@@ -492,8 +498,60 @@ const aterriza = ($: EngineInterface, id: string, ms: number) => {
     relevos.delete(id)
     void update($, copias, todas =>
       todas.map(c => (c.id === id && c.fase !== 'sale' ? { ...c, fase: 'aqui' } : c)),
-    )
+    ).then(() => cierraFilas($))
   }))
+}
+
+/**
+ * A qué hueco va cada copia para que no quede ninguno vacío entre ella y la gatita. Nadie cambia de
+ * lado ni adelanta a otra, y las que aún se mueven se esperan: al pararse se mira otra vez.
+ */
+const corridas = (todas: readonly Copia[], lugares: readonly Sitio[]): Map<string, number> => {
+  const van = new Map<string, number>()
+  for (const primero of lugares.keys()) {
+    if (lugares[primero]!.vecina !== -1) {
+      continue
+    }
+    // Los huecos de ese lado, de más cerca a más lejos.
+    const fila: number[] = []
+    for (let h = primero; h !== -1; h = lugares.findIndex(l => l.vecina === h)) {
+      fila.push(h)
+    }
+    let libre = 0
+    fila.forEach((hueco, i) => {
+      const copia = todas.find(c => c.hueco === hueco)
+      if (copia?.fase === 'aqui' && libre < i) {
+        van.set(copia.id, fila[libre]!)
+        libre += 1
+      } else if (copia) {
+        libre = i + 1
+      }
+    })
+  }
+  return van
+}
+
+/** Si al irse una quedó un hueco en medio, las de más allá se corren hacia la gatita. */
+async function cierraFilas($: EngineInterface) {
+  const lugares = await lugaresAhora($)
+  if (corridas(await read($, copias), lugares).size === 0) {
+    return
+  }
+  const ahora = await $.clock.now()
+  await update($, copias, todas => {
+    const van = corridas(todas, lugares)
+    return todas.map((c): Copia => {
+      const hueco = van.get(c.id)
+      return hueco === undefined ? c
+        // La que salga de ella espera a que se pare.
+        : { ...c, hueco, origen: c.hueco, fase: 'corre', nace: ahora + DIVIDE_MS - ESCALON_MS }
+    })
+  })
+  for (const c of await read($, copias)) {
+    if (c.fase === 'corre' && !relevos.has(c.id)) {
+      aterriza($, c.id, DIVIDE_MS)
+    }
+  }
 }
 
 /** Quita los letreros y junta más a las copias. Las que aún venían salen otra vez. */
@@ -627,6 +685,7 @@ async function despide($: EngineInterface, id: string) {
   repasos.delete(id)
   ultimaPose.delete(id)
   await update($, copias, todas => todas.filter(c => c.id !== id))
+  await cierraFilas($)
   const quedan = await read($, copias)
   if (quedan.length === 0) {
     if (await read($, apretada)) {
@@ -682,6 +741,7 @@ const recupera = async ($: EngineInterface) => {
     }
     return juntas
   })
+  await cierraFilas($)
   await cambia($, () => ({ dormida: false }))
   await apuntaUltra($)
 }
@@ -1262,7 +1322,7 @@ export const register: Register = on => {
     const dividida = todas.length > 0
     const seDivide = mueve && visibles.some(c => c.fase === 'llega' && c.origen < 0)
     const conLetreros = dividida && separacion === ancha
-    const puestas = visibles.filter(c => c.fase === 'aqui' || c.fase === 'pasa')
+    const puestas = visibles.filter(c => c.fase === 'aqui' || c.fase === 'pasa' || c.fase === 'corre')
     const letreros = [{ x, texto: hace }, ...puestas.map(c => ({ x: xDe(c.hueco), texto: t(c.hace) }))]
       .filter(l => conLetreros && l.texto !== '')
     // Solo crecen las estrellas y los letreros: los demás dibujos no se vuelven a cargar.
@@ -1337,7 +1397,7 @@ export const register: Register = on => {
                       c.fase === 'sale' ? x
                       : c.fase === 'pasa' ? xAntes(c.hueco)
                       : xDe(c.origen),
-                    fase: c.fase,
+                    fase: c.fase === 'corre' ? 'pasa' : c.fase,
                     retraso: c.retraso,
                     turno: c.hueco + 1,
                     seMueve: mueve,
